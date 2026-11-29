@@ -141,6 +141,14 @@ describe('MIME parser', () => {
         assert.strictEqual(tree.parsedHeader.constructor, 'x');
     });
 
+    it('unfolds header values by removing only the CRLF (RFC 5322 2.2.3)', () => {
+        const raw = 'Subject: Hello\r\n \tworld  \r\n  again\r\nSubject: last\r\n\ttab\r\nFrom: a@example.com\r\n\r\nbody';
+        const env = envelope(mimeParser(raw.replace('Subject: last\r\n\ttab\r\n', '')).parsedHeader);
+        assert.strictEqual(env[1], 'Hello \tworld    again');
+        // a repeated field keeps the last value, unfolded the same way
+        assert.strictEqual(envelope(mimeParser(raw).parsedHeader)[1], 'last\ttab');
+    });
+
     it('builds ENVELOPE with NIL subject and date when missing', () => {
         assert.deepStrictEqual(envelope(mimeParser('From: a@example.com\r\n\r\nbody').parsedHeader), [
             null,
