@@ -121,6 +121,17 @@ function normalizeLineBreaks(raw: string | Buffer): string {
 }
 
 /**
+ * Unfolds a header field value (RFC 5322 2.2.3): a CRLF followed by whitespace is removed, the whitespace
+ * around it is kept, so a folded Subject keeps its original spacing
+ *
+ * @param {String} value Raw header value
+ * @return {String} Unfolded value
+ */
+function unfold(value: string): string {
+    return value.replace(/\r?\n(?=[ \t])/g, '');
+}
+
+/**
  * Splits a structured header value (RFC 2045 5.1 Content-Type and friends) at a separator character,
  * leaving quoted strings intact and dropping RFC 822 comments outside of them. With no separator the
  * whole value comes back as one part with its comments removed.
@@ -540,7 +551,7 @@ class MIMEParser {
                     fields[key] = [fields[key], value];
                 }
             } else {
-                fields[key] = value.replace(/\s*\r?\n\s*/g, ' ');
+                fields[key] = unfold(value);
             }
         }
 
@@ -572,7 +583,7 @@ class MIMEParser {
             'content-location'
         ].forEach(key => {
             if (Array.isArray(fields[key])) {
-                fields[key] = fields[key].pop().replace(/\s*\r?\n\s*/g, ' ');
+                fields[key] = unfold(fields[key].pop());
             }
         });
 
