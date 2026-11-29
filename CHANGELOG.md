@@ -1,5 +1,13 @@
 # Changelog
 
+## [5.3.3](https://github.com/postalsys/imapkit/compare/v5.3.2...v5.3.3) (2026-11-29)
+
+
+### Bug Fixes
+
+* unfold header fields by removing only the CRLF (RFC 5322 2.2.3) ([9328f5e](https://github.com/postalsys/imapkit/commit/9328f5e2d80365e2f3f14878b5f14393819a54bb))
+* unfold header fields by removing only the CRLF (RFC 5322 2.2.3) ([3d01291](https://github.com/postalsys/imapkit/commit/3d012910ae964ca26530626bfceaaa4163f6fc0b))
+
 ## [5.3.2](https://github.com/postalsys/imapkit/compare/v5.3.1...v5.3.2) (2026-11-15)
 
 
