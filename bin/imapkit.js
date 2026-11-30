@@ -5,6 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import imapkit from '../dist/esm/index.js';
+import { loadMaildir } from '../dist/esm/maildir.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const packageData = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'package.json'), 'utf-8'));
@@ -19,6 +20,7 @@ const { values: argv } = parseArgs({
         help: { type: 'boolean', short: 'h' },
         config: { type: 'string' },
         storage: { type: 'string' },
+        maildir: { type: 'string' },
         script: { type: 'string' },
         plugin: { type: 'string', multiple: true },
         smtpPort: { type: 'string' },
@@ -52,6 +54,7 @@ const listOption = value =>
 
 const configLocation = argv.config || process.env.IMAPKIT_CONFIG;
 const storageLocation = argv.storage || process.env.IMAPKIT_STORAGE;
+const maildirLocation = argv.maildir || process.env.IMAPKIT_MAILDIR;
 const scriptLocation = argv.script || process.env.IMAPKIT_SCRIPT;
 const smtpPort = argv.smtpPort || argv['smtp-port'] || process.env.IMAPKIT_SMTPPORT;
 const tlsPort = argv['tls-port'] || process.env.IMAPKIT_TLS_PORT;
@@ -73,6 +76,11 @@ let config = {};
 
 if (configLocation) {
     config = JSON.parse(fs.readFileSync(configLocation, 'utf-8'));
+}
+
+if (storageLocation && maildirLocation) {
+    console.error('Failed to start ImapKit: --storage and --maildir can not be used together');
+    process.exit(1);
 }
 
 if (storageLocation) {
@@ -151,6 +159,10 @@ if (argv.help) {
     }
     let server;
     try {
+        if (maildirLocation) {
+            // read here, not with the other files above, so that --help does not read a large directory
+            config.storage = loadMaildir(maildirLocation);
+        }
         server = imapkit(config);
     } catch (err) {
         // an unknown plugin or quirk name, invalid storage ...
