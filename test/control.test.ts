@@ -461,6 +461,44 @@ describe('control API reset', () => {
     });
 });
 
+describe('storage option copy', () => {
+    it('leaves the storage option unchanged and restores it on reset()', () => {
+        const date = new Date('2020-01-02T03:04:05Z');
+        const shared = { note: 'same object twice' };
+        const makeStorage = () => ({
+            INBOX: {
+                messages: [
+                    { raw: Buffer.from('Subject: buffer\r\n\r\n\xe4\r\n', 'binary'), internaldate: date, flags: ['\\Seen'], extra: shared },
+                    { raw: 'Subject: string\r\n\r\nB\r\n', extra: shared },
+                    // a message can also be only its source
+                    new Uint8Array(Buffer.from('Subject: bare\r\n\r\nC\r\n'))
+                ]
+            },
+            '': { separator: '/', folders: { Archive: Object.assign(Object.create(null), { messages: [] }) } }
+        });
+        const storage = makeStorage();
+        const before = makeStorage();
+        const server = imapkit({ storage });
+        const messages = server.storage.INBOX.messages;
+        assert.strictEqual(messages[0]?.raw, 'Subject: buffer\r\n\r\n\xe4\r\n');
+        assert.strictEqual(messages[2]?.raw, 'Subject: bare\r\n\r\nC\r\n');
+        assert.notStrictEqual(messages[0]?.internaldate, date);
+        // an object that appears twice is copied once, like structuredClone does
+        assert.strictEqual(messages[0]?.extra, messages[1]?.extra);
+        assert.notStrictEqual(messages[0]?.extra, shared);
+
+        server.control.addMessage('INBOX', { raw: 'Subject: new\r\n\r\nC\r\n' });
+        server.control.setFlags('INBOX', [1], ['\\Flagged'], 'add');
+        server.control.deleteMailbox('Archive');
+        assert.deepStrictEqual(storage, before);
+
+        const initial = imapkit({ storage: before }).control.snapshot();
+        server.control.reset();
+        assert.deepStrictEqual(server.control.snapshot(), initial);
+        assert.deepStrictEqual(storage, before);
+    });
+});
+
 describe('control API users and sessions', () => {
     const ctx = setupServer(() => ({}));
     const open = useSessions(ctx);

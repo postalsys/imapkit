@@ -80,11 +80,19 @@ export interface MimeNode {
     globalMessage?: MimeNode;
 }
 
-/** A node while it is parsed: lines are collected in lists, finalizeTree() turns it into a MimeNode */
+/**
+ * A node while it is parsed: body and epilogue are ranges of the source, finalizeTree() turns it into a MimeNode
+ * whose body and epilogue are slices of the source. V8 keeps a slice as a reference into the source string, so
+ * the tree does not copy the message (also not for the nested messages of message/rfc822 parts)
+ */
 interface ParseNode extends Omit<MimeNode, 'body' | 'epilogue' | 'childNodes' | 'size' | 'lineCount'> {
     state?: 'header' | 'body' | 'epilogue';
-    body: string[];
-    epilogue?: string[];
+    /** body lines read so far */
+    bodyLines?: number;
+    bodyStart?: number;
+    bodyEnd?: number;
+    epilogueStart?: number;
+    epilogueEnd?: number;
     childNodes: ParseNode[];
     /** the root of the tree has none */
     parentNode?: ParseNode;
@@ -254,6 +262,7 @@ class MIMEParser {
 
         // keep parsing until the last linebreak is not a string (no linebreaks anymore)
         while (typeof this._br === 'string') {
+            const lineStart = this._pos;
             line = this.readLine();
 
             const delimiter = this.matchDelimiter(line);
@@ -271,9 +280,14 @@ class MIMEParser {
                         break;
 
                     case 'body':
-                        // push the line with previous linebreak value, joined together the lines
-                        // give the original body
-                        this._node.body.push((this._node.body.length ? prevBr : '') + line);
+                        // the body runs from the first body line up to the end of the last one, the line
+                        // breaks between the lines included
+                        if (!this._node.bodyLines) {
+                            this._node.bodyLines = 0;
+                            this._node.bodyStart = lineStart;
+                        }
+                        this._node.bodyLines++;
+                        this._node.bodyEnd = lineStart + line.length;
                         break;
 
                     case 'epilogue':
@@ -281,10 +295,10 @@ class MIMEParser {
                         // of the enclosing multipart (or the end of the message) is the epilogue. Every
                         // epilogue line keeps the line break that precedes it, the first one being the
                         // line break that ends the close delimiter line
-                        if (!this._node.epilogue) {
-                            this._node.epilogue = [];
+                        if (this._node.epilogueStart === undefined) {
+                            this._node.epilogueStart = lineStart - (prevBr || '').length;
                         }
-                        this._node.epilogue.push(prevBr + line);
+                        this._node.epilogueEnd = lineStart + line.length;
                         break;
 
                     default:
@@ -403,10 +417,10 @@ class MIMEParser {
                     open.bare = true;
                 }
             }
-        } else if (node.body.length) {
+        } else if (node.bodyLines) {
             // the preamble ends here. The line break between the preamble and the delimiter belongs to
             // the delimiter, but the preamble lines end with their own
-            node.body[node.body.length - 1] += prevBr;
+            node.bodyEnd! += (prevBr || '').length;
         }
 
         if (!delimiter.close) {
@@ -462,26 +476,26 @@ class MIMEParser {
             const parsing: Partial<ParseNode> = stack.pop()!;
             // the same object, from here on with its lines joined
             const node = parsing as unknown as MimeNode;
-            const lines = parsing.body!;
+            const lines = parsing.bodyLines || 0;
 
             // a body section holds lines, parts, or at least a close delimiter. A blank line followed by
             // the end of the input leaves the trailing empty line in the body, one followed directly by
             // a delimiter leaves nothing
             const closed = node.boundary && !node.unterminated;
-            if (!(lines.length || parsing.childNodes!.length || closed)) {
+            if (!(lines || parsing.childNodes!.length || closed)) {
                 node.hasBody = false;
             }
 
             // RFC 3501 7.4.2 body-fld-lines, counted like Dovecot does: the line breaks in the body
-            node.lineCount = lines.length ? lines.length - 1 : 0;
-            node.body = lines.join('');
+            node.lineCount = lines ? lines - 1 : 0;
+            node.body = lines ? this.rfc822.slice(parsing.bodyStart, parsing.bodyEnd) : '';
             node.size = node.body.length;
 
             // a message/rfc822 entity carries its parsed message
             this.parseEmbeddedMessage(node);
 
-            if (parsing.epilogue) {
-                node.epilogue = parsing.epilogue.join('');
+            if (parsing.epilogueStart !== undefined) {
+                node.epilogue = this.rfc822.slice(parsing.epilogueStart, parsing.epilogueEnd);
             }
 
             parsing.childNodes!.forEach(child => stack.push(child));
@@ -489,6 +503,11 @@ class MIMEParser {
             // remove unneeded properties
             delete parsing.parentNode;
             delete parsing.state;
+            delete parsing.bodyLines;
+            delete parsing.bodyStart;
+            delete parsing.bodyEnd;
+            delete parsing.epilogueStart;
+            delete parsing.epilogueEnd;
             if (!node.childNodes!.length) {
                 delete node.childNodes;
             }
@@ -504,7 +523,6 @@ class MIMEParser {
             childNodes: [],
             header: [],
             parsedHeader: Object.create(null),
-            body: [],
             multipart: false,
             boundary: false,
             parentNode
