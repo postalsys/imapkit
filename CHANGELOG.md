@@ -1,5 +1,18 @@
 # Changelog
 
+## [5.4.0](https://github.com/postalsys/imapkit/compare/v5.3.3...v5.4.0) (2026-11-30)
+
+
+### Features
+
+* --maildir loads the mailboxes from a Maildir++ directory or .eml files ([5274250](https://github.com/postalsys/imapkit/commit/5274250e10699591057070cc0995f0e9130c5078))
+* --maildir option, keep message sources once in memory ([0cf5d97](https://github.com/postalsys/imapkit/commit/0cf5d9721cf78fe6d6289a2971beec7c529c3b42))
+
+
+### Bug Fixes
+
+* keep message sources once in memory ([e2189ca](https://github.com/postalsys/imapkit/commit/e2189caf93d8a3f8929e66b30257ebf30e57288b))
+
 ## [5.3.3](https://github.com/postalsys/imapkit/compare/v5.3.2...v5.3.3) (2026-11-29)
 
 
