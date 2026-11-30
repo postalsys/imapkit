@@ -5,6 +5,7 @@
 
 import fs from 'node:fs';
 import zlib from 'node:zlib';
+import { pipeline } from 'node:stream';
 
 /** octal number of a tar header field, or a base-256 number (GNU, for sizes over 8 GB) */
 function tarNumber(field: Buffer): number {
@@ -64,7 +65,8 @@ export async function readTarGz(
     done: () => boolean = () => false
 ): Promise<void> {
     // large chunks: fewer loop turns and fewer headers split between two chunks
-    const stream = fs.createReadStream(file, { highWaterMark: 256 * 1024 }).pipe(zlib.createGunzip({ chunkSize: 256 * 1024 }));
+    // pipeline passes a read error (a missing file) on to the loop below
+    const stream = pipeline(fs.createReadStream(file, { highWaterMark: 256 * 1024 }), zlib.createGunzip({ chunkSize: 256 * 1024 }), () => {});
     let carry: Buffer | null = null;
     // what is being read: a header block, the data of an entry, or the padding after it
     let mode: 'header' | 'data' | 'pad' = 'header';

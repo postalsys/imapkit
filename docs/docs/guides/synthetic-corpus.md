@@ -13,12 +13,12 @@ imapkit -p 1143 --corpus
 ```
 
 ```text
-Downloading synthetic-email-corpus v1.0.2 (422 MB) to /Users/you/Library/Caches/imapkit/synthetic-email-corpus-v1.0.2.tar.gz
-Downloaded and verified in 9.1s
+Downloading synthetic-email-corpus v1.0.2 messages pack (347 MB) to /Users/you/Library/Caches/imapkit/synthetic-email-corpus-v1.0.2.messages.zst
+Downloaded and verified in 16.0s
 Loading corpus v1.0.2 ...
 Starting ImapKit ...
 ImapKit successfully listening on port 1143
-Corpus v1.0.2: 11,637 messages in 7 mailboxes, loaded in 3.1s
+Corpus v1.0.2: 11,637 messages in 7 mailboxes, loaded in 1.0s
   INBOX 3,500, Lists 2,583, Newsletters 623, Alerts 1,100, Invitations 369, Bounces 46, Junk 3,416
   Synthetic Email Corpus by Postal Systems, CC BY 4.0, https://github.com/postalsys/synthetic-email-corpus
 ```
@@ -27,7 +27,7 @@ Log in with `testuser` / `testpass` as usual. The corpus is licensed CC BY 4.0, 
 
 ## Versions and the cache
 
-Every ImapKit release pins one corpus release and its SHA-256 digest, so `--corpus` always serves the same messages with the same UIDs until you upgrade ImapKit, and it makes no request at all once the archive is cached. Other releases are explicit:
+Every ImapKit release pins one corpus release and its SHA-256 digest, so `--corpus` always serves the same messages with the same UIDs until you upgrade ImapKit, and it makes no request at all once the release is cached. Other releases are explicit:
 
 | Option            | Release                                                         |
 | ----------------- | --------------------------------------------------------------- |
@@ -35,7 +35,9 @@ Every ImapKit release pins one corpus release and its SHA-256 digest, so `--corp
 | `--corpus=v1.0.2` | That release (`1.0.2` works too)                                |
 | `--corpus=latest` | The newest release, looked up with the GitHub API on each start |
 
-The archive (about 420 MB) is downloaded once into the cache directory: `~/Library/Caches/imapkit` on macOS, `$XDG_CACHE_HOME/imapkit` (or `~/.cache/imapkit`) on Linux, `%LOCALAPPDATA%\imapkit\Cache` on Windows, or `IMAPKIT_CACHE_DIR`. A download goes to a `.part` file first, continues from there when it was interrupted, and is checked against the digest GitHub published for the release before it gets its name. The server reads the messages straight from the archive, nothing is extracted. In CI, cache that directory between runs, or download in a step of its own with `imapkit corpus pull`.
+Every corpus release has two downloads: the full archive (422 MB, with the oracles and images) and a messages pack (347 MB, only the messages, the broken variants and their manifests in one zstd stream). ImapKit downloads the pack, which also loads about twice as fast (1 second instead of 2 for the whole corpus). zstd is built into Node.js from version 22.15, Bun and Deno; on older Node.js versions ImapKit downloads and reads the archive instead. When the cache already holds the archive (ImapKit 5.5 downloaded it), it is used as it is, and `imapkit corpus pull` adds the pack.
+
+The release is downloaded once into the cache directory: `~/Library/Caches/imapkit` on macOS, `$XDG_CACHE_HOME/imapkit` (or `~/.cache/imapkit`) on Linux, `%LOCALAPPDATA%\imapkit\Cache` on Windows, or `IMAPKIT_CACHE_DIR`. A download goes to a `.part` file first, continues from there when it was interrupted, and is checked against the digest GitHub published for the release before it gets its name. The server reads the messages straight from the downloaded file, nothing is extracted. In CI, cache that directory between runs, or download in a step of its own with `imapkit corpus pull`.
 
 ## Mailboxes and UIDs
 

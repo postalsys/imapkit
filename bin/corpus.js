@@ -5,6 +5,7 @@ import v8 from 'node:v8';
 import {
     CORPUS_ATTRIBUTION,
     PINNED_CORPUS,
+    PINNED_CORPUS_PACK,
     cacheDir,
     cachedVersions,
     ensureCorpus,
@@ -12,6 +13,7 @@ import {
     loadCorpusArchive,
     removeCached
 } from '../dist/esm/corpus.js';
+import { zstdAvailable } from '../dist/esm/pack.js';
 
 const MB = 1024 * 1024;
 const count = value => Number(value).toLocaleString('en-US');
@@ -41,7 +43,8 @@ export function progressReporter(stream = process.stderr) {
         start(release, file) {
             started = Date.now();
             partFile = file + '.part';
-            stream.write('Downloading synthetic-email-corpus ' + release.version + ' (' + megabytes(release.size) + ') to ' + file + '\n');
+            const what = release.kind === 'pack' ? ' messages pack' : '';
+            stream.write('Downloading synthetic-email-corpus ' + release.version + what + ' (' + megabytes(release.size) + ') to ' + file + '\n');
             process.once('SIGINT', onInterrupt);
         },
         progress({ received, total }) {
@@ -76,11 +79,12 @@ export function progressReporter(stream = process.stderr) {
     };
 }
 
-/** ensureCorpus with progress output */
-async function fetchCorpus(version) {
+/** ensureCorpus with progress output, `exact` downloads the pack even when the archive is cached */
+async function fetchCorpus(version, exact = false) {
     const reporter = progressReporter();
     try {
         return await ensureCorpus(version, {
+            exact,
             onDownload: (release, file) => reporter.start(release, file),
             onProgress: progress => reporter.progress(progress)
         });
@@ -121,6 +125,10 @@ export function corpusSettings(options, config) {
  */
 export async function prepareCorpus(settings) {
     const { version, file } = await fetchCorpus(settings.version);
+    if (file.endsWith('.tar.gz') && zstdAvailable()) {
+        // an archive downloaded by ImapKit 5.5, or of a release without a pack
+        process.stderr.write('Tip: imapkit corpus pull downloads the messages pack, which loads about twice as fast as the archive\n');
+    }
     // the whole corpus takes about 1 GB of heap once every message is parsed
     const limit = v8.getHeapStatistics().heap_size_limit;
     if (!settings.filter.length && limit < 1.5 * 1024 * MB) {
@@ -190,7 +198,7 @@ export async function runCorpusCommand(args, argv) {
                 if (rest.length > 1) {
                     throw new UsageError('imapkit corpus pull takes one version');
                 }
-                const { version, file, downloaded } = await fetchCorpus(rest[0] ?? argv.corpus);
+                const { version, file, downloaded } = await fetchCorpus(rest[0] ?? argv.corpus, true);
                 process.stdout.write((downloaded ? '' : version + ' is cached at ') + file + '\n');
                 return 0;
             }
@@ -203,12 +211,12 @@ export async function runCorpusCommand(args, argv) {
                 if (!cached.length) {
                     process.stdout.write(
                         `No corpus is cached in ${cacheDir()}\n` +
-                            `imapkit corpus pull downloads ${PINNED_CORPUS.version} (${megabytes(PINNED_CORPUS.size)}), imapkit --corpus also starts a server with it\n`
+                            `imapkit corpus pull downloads ${PINNED_CORPUS.version} (${megabytes((zstdAvailable() ? PINNED_CORPUS_PACK : PINNED_CORPUS).size)}), imapkit --corpus also starts a server with it\n`
                     );
                     return 0;
                 }
-                const rows = [['VERSION', 'SIZE', 'PINNED', 'FILE']].concat(
-                    cached.map(item => [item.version, megabytes(item.size), item.version === PINNED_CORPUS.version ? 'yes' : '', item.file])
+                const rows = [['VERSION', 'FORMAT', 'SIZE', 'PINNED', 'FILE']].concat(
+                    cached.map(item => [item.version, item.kind, megabytes(item.size), item.version === PINNED_CORPUS.version ? 'yes' : '', item.file])
                 );
                 process.stdout.write(table(rows) + '\n');
                 return 0;
@@ -243,7 +251,7 @@ export async function runCorpusCommand(args, argv) {
             case 'clean': {
                 // the archives and the parts interrupted downloads left, of the versions given or of all
                 const { removed, size } = removeCached(rest);
-                const names = removed.map(item => item.version + (item.partial ? ' (partial download)' : ''));
+                const names = removed.map(item => item.version + ' ' + item.kind + (item.partial ? ' (partial download)' : ''));
                 process.stdout.write(names.length ? `Removed ${names.join(', ')}, ${megabytes(size)}\n` : `Nothing to remove in ${cacheDir()}\n`);
                 return 0;
             }

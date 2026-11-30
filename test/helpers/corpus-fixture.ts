@@ -113,3 +113,43 @@ export function corpusArchive(version = 'v9.9.9'): Buffer {
     files.push({ name: top + 'empty.txt', data: '' });
     return tarGz(files);
 }
+
+// @types/node stays on Node.js 20, which has no zstd
+const zstd = zlib as unknown as { zstdCompressSync?: (data: Buffer) => Buffer };
+
+/** true when the runtime can write and read messages packs */
+export const HAS_ZSTD = typeof zstd.zstdCompressSync === 'function';
+
+/**
+ * A messages pack (the `.messages.zst` release asset) with the same manifests, messages and mutation as
+ * corpusArchive(), in the layout of the corpus README: "SCPACK01", index length, JSON index, files
+ */
+export function corpusPack(version = 'v9.9.9', extra: { name: string; data: string }[] = []): Buffer {
+    const files: { name: string; data: Buffer; mtime: number }[] = [
+        { name: 'manifest/corpus.jsonl', data: Buffer.from(ENTRIES.map(entry => JSON.stringify(entry)).join('\n') + '\n'), mtime: 1700000000 },
+        {
+            name: 'manifest/mutations.jsonl',
+            data: Buffer.from(
+                JSON.stringify({ id: 'sc-000003.nul-byte', base: 'sc-000003', mutation: 'nul-byte', file: 'mutations/sc-000003.nul-byte.eml' }) + '\n'
+            ),
+            mtime: 1700000000
+        },
+        ...ENTRIES.map(entry => ({ name: entry.file, data: Buffer.from(message(entry.id, DATES[entry.id]), 'latin1'), mtime: 1600000000 })),
+        { name: 'mutations/sc-000003.nul-byte.eml', data: Buffer.from(message('broken') + '\0', 'latin1'), mtime: 1700000000 },
+        ...extra.map(item => ({ name: item.name, data: Buffer.from(item.data, 'latin1'), mtime: 1700000000 }))
+    ];
+    let offset = 0;
+    const index = Buffer.from(
+        JSON.stringify({
+            version,
+            files: files.map(file => {
+                const entry = { name: file.name, offset, size: file.data.length, mtime: file.mtime };
+                offset += file.data.length;
+                return entry;
+            })
+        })
+    );
+    const length = Buffer.alloc(4);
+    length.writeUInt32LE(index.length);
+    return zstd.zstdCompressSync!(Buffer.concat([Buffer.from('SCPACK01', 'latin1'), length, index, ...files.map(file => file.data)]));
+}

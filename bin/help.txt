@@ -124,13 +124,14 @@ More clients, scopes and policies go into "oauth" of the --config file.
 Synthetic Email Corpus
 ----------------------
 
---corpus downloads the Synthetic Email Corpus once (about 420 MB, the
-SHA-256 digest is checked) into the cache directory and serves it:
-personal, business and transactional mail in INBOX, then Lists,
-Newsletters, Alerts, Invitations, Bounces, and Junk for everything that
-came from a spam folder. Threads stay in the mailbox of their first
-message, UIDs follow the corpus ids. IMAPKIT_CACHE_DIR changes the
-cache directory.
+--corpus downloads the Synthetic Email Corpus once into the cache
+directory (the 347 MB messages pack, or the 422 MB archive on Node.js
+before 22.15, which has no zstd; the SHA-256 digest is checked) and
+serves it: personal, business and transactional mail in INBOX, then
+Lists, Newsletters, Alerts, Invitations, Bounces, and Junk for
+everything that came from a spam folder. Threads stay in the mailbox of
+their first message, UIDs follow the corpus ids. IMAPKIT_CACHE_DIR
+changes the cache directory.
 
   imapkit corpus pull [version]   Downloads a release into the cache
   imapkit corpus list             Lists the cached releases

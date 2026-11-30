@@ -2,9 +2,11 @@
  * The synthetic email corpus (https://github.com/postalsys/synthetic-email-corpus) as storage, for
  * `imapkit --corpus` and `imapkit/lib/corpus`.
  *
- * A corpus release is one .tar.gz archive. It is downloaded once into the cache directory (resumable, checked
- * against its SHA-256 digest before it is used) and read from there without extracting it: only the messages and
- * the manifest are taken from the archive, so nothing in it is ever written to disk.
+ * A corpus release has two assets: the full .tar.gz archive and the messages pack (`.messages.zst`, only the
+ * messages, the mutations and their manifests in one zstd stream, see pack.ts), which is smaller and loads about
+ * twice as fast. The pack is used when the runtime has zstd (Node.js 22.15 and newer, Bun, Deno), the archive
+ * otherwise. Either is downloaded once into the cache directory (resumable, checked against its SHA-256 digest
+ * before it is used) and read from there without extracting anything to disk.
  *
  * Mailboxes come from the `category` and `spamDerived` fields of `manifest/corpus.jsonl`: personal, business and
  * transactional mail is in INBOX, the other categories in folders of their own, and every message that came from
@@ -22,27 +24,40 @@ import path from 'node:path';
 import { once } from 'node:events';
 import { formatDateTime, parseHeaderDate, toTimestamp } from './dates.js';
 import { normalizeLineBreaks } from './mimeparser.js';
+import { readPack, zstdAvailable } from './pack.js';
 import { readTarGz } from './tar.js';
 
 export const CORPUS_REPOSITORY = 'postalsys/synthetic-email-corpus';
 export const CORPUS_ATTRIBUTION = 'Synthetic Email Corpus by Postal Systems, CC BY 4.0, https://github.com/' + CORPUS_REPOSITORY;
 
-/** A corpus release: where to download it and the digest to check it against */
+/** A downloadable file of a corpus release: where to get it and the digest to check it against */
 export interface CorpusRelease {
     version: string;
     url: string;
-    /** hex SHA-256 of the archive */
+    /** hex SHA-256 of the file */
     sha256: string;
     /** octets, for progress */
     size: number;
+    /** `pack` for the messages pack, the full archive otherwise */
+    kind?: 'pack' | 'archive' | undefined;
 }
 
-/** The release `imapkit --corpus` uses, changed together with the ImapKit release that adopts a new one */
+/** The release `imapkit --corpus` uses, changed together with the ImapKit release that adopts a new one: its archive */
 export const PINNED_CORPUS: CorpusRelease = {
     version: 'v1.0.2',
     url: 'https://github.com/' + CORPUS_REPOSITORY + '/releases/download/v1.0.2/synthetic-email-corpus-v1.0.2.tar.gz',
     sha256: '6148083f38aec9aaa992053b53ca30bef74df4f8a8ae271013c4fc4ae714c770',
-    size: 442291678
+    size: 442291678,
+    kind: 'archive'
+};
+
+/** ... and the messages pack of the same release */
+export const PINNED_CORPUS_PACK: CorpusRelease = {
+    version: 'v1.0.2',
+    url: 'https://github.com/' + CORPUS_REPOSITORY + '/releases/download/v1.0.2/synthetic-email-corpus-v1.0.2.messages.zst',
+    sha256: '6c548ce05fa665b658729a3059d5d6f0e7ee46a04e76ef5b1209d1eb03148e8e',
+    size: 363521925,
+    kind: 'pack'
 };
 
 /** Mailbox of each category, spam (spamDerived) goes to JUNK_FOLDER whatever its category */
@@ -142,16 +157,25 @@ export function normalizeVersion(version: string): string {
     return /^\d/.test(value) ? 'v' + value : value;
 }
 
-// file names of the archives in the cache, and of the parts of interrupted downloads
-const ARCHIVE_NAME = /^synthetic-email-corpus-(v.+?)\.tar\.gz(\.part)?$/;
+// file names of the archives and packs in the cache, and of the parts of interrupted downloads
+const ARCHIVE_NAME = /^synthetic-email-corpus-(v.+?)\.(tar\.gz|messages\.zst)(\.part)?$/;
+const KIND_SUFFIX = { archive: '.tar.gz', pack: '.messages.zst' };
 
-/** path of the cached archive of a version */
-export function archivePath(version: string, dir: string = cacheDir()): string {
-    return path.join(dir, 'synthetic-email-corpus-' + normalizeVersion(version) + '.tar.gz');
+/** A cached corpus file */
+export interface CachedCorpus {
+    version: string;
+    file: string;
+    size: number;
+    kind: 'pack' | 'archive';
 }
 
-/** the archives in the cache, and with `partial` the parts of interrupted downloads */
-function cacheFiles(dir: string, partial: boolean): { version: string; file: string; size: number; partial: boolean }[] {
+/** path of the cached archive of a version, or with `kind: 'pack'` of its messages pack */
+export function archivePath(version: string, dir: string = cacheDir(), kind: 'pack' | 'archive' = 'archive'): string {
+    return path.join(dir, 'synthetic-email-corpus-' + normalizeVersion(version) + KIND_SUFFIX[kind]);
+}
+
+/** the archives and packs in the cache, and with `partial` the parts of interrupted downloads */
+function cacheFiles(dir: string, partial: boolean): (CachedCorpus & { partial: boolean })[] {
     let names: string[];
     try {
         names = fs.readdirSync(dir);
@@ -160,19 +184,20 @@ function cacheFiles(dir: string, partial: boolean): { version: string; file: str
     }
     return names
         .map(name => ARCHIVE_NAME.exec(name))
-        .filter((match): match is RegExpExecArray => !!match && (partial || !match[2]))
+        .filter((match): match is RegExpExecArray => !!match && (partial || !match[3]))
         .map(match => {
             const file = path.join(dir, match[0]);
-            return { version: match[1] as string, file, size: fs.statSync(file).size, partial: !!match[2] };
+            const kind = match[2] === 'tar.gz' ? 'archive' : 'pack';
+            return { version: match[1] as string, file, size: fs.statSync(file).size, kind, partial: !!match[3] };
         });
 }
 
-/** The cached archives, newest version first */
-export function cachedVersions(dir: string = cacheDir()): { version: string; file: string; size: number }[] {
+/** The cached archives and packs, newest version first, a pack before the archive of the same version */
+export function cachedVersions(dir: string = cacheDir()): CachedCorpus[] {
     const collator = new Intl.Collator('en', { numeric: true });
     return cacheFiles(dir, false)
-        .map(({ version, file, size }) => ({ version, file, size }))
-        .sort((a, b) => collator.compare(b.version, a.version));
+        .map(({ version, file, size, kind }) => ({ version, file, size, kind }))
+        .sort((a, b) => collator.compare(b.version, a.version) || (a.kind === 'pack' ? -1 : 1));
 }
 
 /**
@@ -182,27 +207,34 @@ export function cachedVersions(dir: string = cacheDir()): { version: string; fil
  * @param dir Cache directory
  * @returns The removed files and their total size
  */
-export function removeCached(versions: string[] = [], dir: string = cacheDir()): { removed: { version: string; partial: boolean }[]; size: number } {
+export function removeCached(
+    versions: string[] = [],
+    dir: string = cacheDir()
+): { removed: { version: string; kind: 'pack' | 'archive'; partial: boolean }[]; size: number } {
     const wanted = versions.map(normalizeVersion);
     const files = cacheFiles(dir, true).filter(item => !wanted.length || wanted.includes(item.version));
     files.forEach(item => fs.rmSync(item.file, { force: true }));
-    return { removed: files.map(({ version, partial }) => ({ version, partial })), size: files.reduce((sum, item) => sum + item.size, 0) };
+    return { removed: files.map(({ version, kind, partial }) => ({ version, kind, partial })), size: files.reduce((sum, item) => sum + item.size, 0) };
 }
 
 /**
- * Finds a release: no version (or true) is the pinned one, `latest` and other versions are looked up on GitHub
+ * Finds the file to download of a release: no version (or true) is the pinned release, `latest` and other
+ * versions are looked up on GitHub. The messages pack when `pack` is true and the release has one, the archive
+ * otherwise
  *
  * @param version Version, `latest`, or nothing for the pinned release
- * @param options fetch and API base URL
- * @returns Release with its download URL and digest
+ * @param options fetch, API base URL and `pack` (default: true when this runtime has zstd)
+ * @returns The file with its download URL and digest
  */
-export async function resolveRelease(version?: string | boolean, options: FetchOptions = {}): Promise<CorpusRelease> {
+export async function resolveRelease(version?: string | boolean, options: FetchOptions & { pack?: boolean | undefined } = {}): Promise<CorpusRelease> {
+    const pack = options.pack ?? zstdAvailable();
+    const pinned = pack ? PINNED_CORPUS_PACK : PINNED_CORPUS;
     if (version === undefined || version === true || version === '' || version === false) {
-        return PINNED_CORPUS;
+        return pinned;
     }
     const wanted = version === 'latest' ? 'latest' : normalizeVersion(version);
     if (wanted === PINNED_CORPUS.version) {
-        return PINNED_CORPUS;
+        return pinned;
     }
     const doFetch = options.fetch || fetch;
     const api =
@@ -212,7 +244,10 @@ export async function resolveRelease(version?: string | boolean, options: FetchO
         throw new Error(res.status === 404 ? 'Corpus release ' + wanted + ' does not exist' : 'GitHub API answered ' + res.status + ' for ' + api);
     }
     const release = (await res.json()) as { tag_name: string; assets: { name: string; browser_download_url: string; digest?: string | null; size: number }[] };
-    const asset = (release.assets || []).find(item => /^synthetic-email-corpus-.*\.tar\.gz$/.test(item.name));
+    const find = (suffix: string) => (release.assets || []).find(item => item.name.startsWith('synthetic-email-corpus-') && item.name.endsWith(suffix));
+    // releases before v1.0.2 have no pack
+    const packAsset = pack ? find(KIND_SUFFIX.pack) : undefined;
+    const asset = packAsset || find(KIND_SUFFIX.archive);
     if (!asset) {
         throw new Error('Corpus release ' + release.tag_name + ' has no archive');
     }
@@ -221,7 +256,7 @@ export async function resolveRelease(version?: string | boolean, options: FetchO
     if (!digest) {
         throw new Error('Corpus release ' + release.tag_name + ' has no SHA-256 digest to check the download against');
     }
-    return { version: release.tag_name, url: asset.browser_download_url, sha256: digest[1] as string, size: asset.size };
+    return { version: release.tag_name, url: asset.browser_download_url, sha256: digest[1] as string, size: asset.size, kind: packAsset ? 'pack' : 'archive' };
 }
 
 /** Progress of a download, `received` counts the octets of an earlier interrupted download too */
@@ -294,43 +329,61 @@ export async function downloadRelease(
     fs.renameSync(part, file);
 }
 
+/** the cached pack or archive of a version, the pack first when it can be read, with `exact` only that one */
+function cachedFile(version: string, dir: string, pack: boolean, exact = false): string | null {
+    const kinds: ('pack' | 'archive')[] = pack ? (exact ? ['pack'] : ['pack', 'archive']) : ['archive'];
+    for (const kind of kinds) {
+        const file = archivePath(version, dir, kind);
+        if (fs.existsSync(file)) {
+            return file;
+        }
+    }
+    return null;
+}
+
 /**
- * Returns the archive of a corpus version, downloading it when it is not cached. A cached archive is used without
- * a network request, except for `latest`, which has to ask GitHub which version that is
+ * Returns the cached pack or archive of a corpus version, downloading it when neither is cached: the pack when the
+ * runtime has zstd, the archive otherwise. A cached file is used without a network request, except for `latest`,
+ * which has to ask GitHub which version that is
  *
  * @param version Version, `latest`, or nothing for the pinned release
- * @param options cache directory, fetch, `onDownload` called before a download starts, `onProgress`
+ * @param options cache directory, fetch, `pack` (default: true when this runtime has zstd), `exact` (true:
+ *   download the pack even when the archive is cached), `onDownload` called before a download starts, `onProgress`
  * @returns `{ version, file, downloaded }`
  */
 export async function ensureCorpus(
     version?: string | boolean,
     options: FetchOptions & {
         dir?: string | undefined;
+        pack?: boolean | undefined;
+        exact?: boolean | undefined;
         onDownload?: ((release: CorpusRelease, file: string) => void) | undefined;
         onProgress?: ((progress: DownloadProgress) => void) | undefined;
     } = {}
 ): Promise<{ version: string; file: string; downloaded: boolean }> {
     const dir = options.dir || cacheDir();
+    const pack = options.pack ?? zstdAvailable();
     if (version !== 'latest') {
         const name = typeof version === 'string' && version ? normalizeVersion(version) : PINNED_CORPUS.version;
-        const cached = archivePath(name, dir);
-        if (fs.existsSync(cached)) {
+        const cached = cachedFile(name, dir, pack, options.exact);
+        if (cached) {
             return { version: name, file: cached, downloaded: false };
         }
     }
-    const release = await resolveRelease(version, options);
-    const file = archivePath(release.version, dir);
-    if (fs.existsSync(file)) {
-        return { version: release.version, file, downloaded: false };
+    const release = await resolveRelease(version, { ...options, pack });
+    const cached = cachedFile(release.version, dir, pack, options.exact && release.kind === 'pack');
+    if (cached) {
+        return { version: release.version, file: cached, downloaded: false };
     }
+    const file = archivePath(release.version, dir, release.kind || 'archive');
     options.onDownload?.(release, file);
     await downloadRelease(release, file, options);
     return { version: release.version, file, downloaded: true };
 }
 
 /**
- * Reads the files of a corpus archive, with paths without the top directory of the archive (`v1.0.2/messages/...`
- * is `messages/...`), see readTarGz
+ * Reads the files of a messages pack or a corpus archive by their path in the release (`messages/sc-000001.eml`;
+ * the archive has them below a top directory, `v1.0.2/messages/...`), see readPack and readTarGz
  */
 function readArchive(
     file: string,
@@ -338,6 +391,9 @@ function readArchive(
     onEntry: (name: string, data: Buffer, mtime: number) => void,
     done?: () => boolean
 ): Promise<void> {
+    if (file.endsWith(KIND_SUFFIX.pack)) {
+        return readPack(file, want, onEntry, done);
+    }
     const relative = (name: string) => name.slice(name.indexOf('/') + 1);
     return readTarGz(
         file,

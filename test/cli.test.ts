@@ -9,7 +9,8 @@ import tls from 'node:tls';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { corpusArchive } from './helpers/corpus-fixture.js';
+import { corpusArchive, corpusPack } from './helpers/corpus-fixture.js';
+import { zstdAvailable } from '../src/pack.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const bin = path.join(__dirname, '..', 'bin', 'imapkit.js');
@@ -193,6 +194,10 @@ describe('imapkit command', { skip: !built && 'run npm run build first' }, () =>
                 assert.match(transcript, /^\* STATUS "?Junk"? \(MESSAGES 3 UIDNEXT 4\)\r$/m);
                 assert.match(transcript, /^\* STATUS "?INBOX"? \(MESSAGES 2\)\r$/m);
                 assert.match(stderr, /^Loading corpus v1\.0\.2 \(lang:en lang:ru\) \.\.\.$/m);
+                // the cache has only the archive, a runtime with zstd could use the faster pack
+                if (zstdAvailable()) {
+                    assert.match(stderr, /^Tip: imapkit corpus pull downloads the messages pack/m);
+                }
             } finally {
                 child.kill();
             }
@@ -220,10 +225,35 @@ describe('imapkit command', { skip: !built && 'run npm run build first' }, () =>
             }
         });
 
+        it('serves from a cached messages pack', { skip: !zstdAvailable() && 'this runtime has no zstd' }, async () => {
+            const packFile = path.join(cache, 'synthetic-email-corpus-v1.0.2.messages.zst');
+            fs.writeFileSync(packFile, corpusPack('v1.0.2'));
+            const port = await freePort();
+            const child = spawn(process.execPath, [bin, '-p', String(port), '--corpus'], { stdio: ['ignore', 'pipe', 'pipe'], env });
+            let stderr = '';
+            child.stderr?.on('data', chunk => (stderr += chunk));
+            try {
+                await listening(child, /CC BY 4\.0/);
+                const transcript = await commands(port, ['A1 LOGIN testuser testpass', 'A2 STATUS Junk (MESSAGES)']);
+                assert.match(transcript, /^\* STATUS "?Junk"? \(MESSAGES 3\)\r$/m);
+                assert.doesNotMatch(stderr, /Tip:/);
+                assert.match(run(['corpus', 'list']), /^v1\.0\.2 +pack +.*\.messages\.zst\nv1\.0\.2 +archive /m);
+            } finally {
+                child.kill();
+                fs.rmSync(packFile, { force: true });
+            }
+        });
+
         it('lists, finds and cleans with imapkit corpus', () => {
-            assert.match(run(['corpus', 'list']), /^v1\.0\.2 +\d+ MB +yes +\S+synthetic-email-corpus-v1\.0\.2\.tar\.gz$/m);
+            assert.match(run(['corpus', 'list']), /^v1\.0\.2 +archive +\d+ MB +yes +\S+synthetic-email-corpus-v1\.0\.2\.tar\.gz$/m);
             assert.equal(JSON.parse(run(['corpus', 'list', '--json']))[0].pinned, true);
-            assert.match(run(['corpus', 'pull']), /^v1\.0\.2 is cached at /);
+            // pull wants the pack when the runtime can read it, a cached fixture pack keeps the test off the network
+            const packFile = path.join(cache, 'synthetic-email-corpus-v1.0.2.messages.zst');
+            if (zstdAvailable()) {
+                fs.writeFileSync(packFile, corpusPack('v1.0.2'));
+            }
+            assert.match(run(['corpus', 'pull']), zstdAvailable() ? /^v1\.0\.2 is cached at .*\.messages\.zst$/m : /^v1\.0\.2 is cached at .*\.tar\.gz$/m);
+            fs.rmSync(packFile, { force: true });
 
             const found = JSON.parse(run(['corpus', 'find', 'quirk:bare-cr', '--json']));
             assert.deepEqual(
@@ -239,7 +269,7 @@ describe('imapkit command', { skip: !built && 'run npm run build first' }, () =>
             assert.equal(table.trim().split('\n').length, 2);
 
             assert.match(run(['corpus', 'clean', '9.9.9']), /^Nothing to remove/);
-            assert.match(run(['corpus', 'clean']), /^Removed v1\.0\.2, \d+ MB$/m);
+            assert.match(run(['corpus', 'clean']), /^Removed v1\.0\.2 archive, \d+ MB$/m);
             assert.match(run(['corpus', 'list']), /^No corpus is cached in /);
             restore();
         });
