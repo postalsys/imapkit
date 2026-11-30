@@ -1,5 +1,13 @@
 # Changelog
 
+## [5.5.0](https://github.com/postalsys/imapkit/compare/v5.4.0...v5.5.0) (2026-11-30)
+
+
+### Features
+
+* --corpus serves the Synthetic Email Corpus ([110cf24](https://github.com/postalsys/imapkit/commit/110cf24537e30a998799faec5e45bd932a7d4931))
+* --corpus serves the Synthetic Email Corpus ([93d0271](https://github.com/postalsys/imapkit/commit/93d0271575ba2d4bdc4e3889c9ad4e8c8efc44c2))
+
 ## [5.4.0](https://github.com/postalsys/imapkit/compare/v5.3.3...v5.4.0) (2026-11-30)
 
 
