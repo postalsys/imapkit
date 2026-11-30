@@ -16,6 +16,12 @@ Usage: imapkit [OPTS]
   -s, --secure=true        Starts a secure server, defaults port to 993
   -d, --debug=true         Writes IMAP traffic to console
   --storage=<path>         Path to JSON file with the directory tree
+  --maildir=<path>         Loads the mailboxes from a Maildir++ directory
+                           (cur/new, flags from the file names, .Sub
+                           folders) or from a directory of *.eml files
+                           (subdirectories with *.eml files become
+                           mailboxes). The files are read once at start
+                           and never changed
   --config=<config>        Path to config JSON file
   --script=<path>          Path to a JSON file with script rules that
                            make the server misbehave on purpose (see
@@ -48,12 +54,12 @@ Usage: imapkit [OPTS]
                            run can be repeated
 
 The options can also be set with environment variables: IMAPKIT_PORT,
-IMAPKIT_SECURE, IMAPKIT_DEBUG, IMAPKIT_STORAGE, IMAPKIT_CONFIG,
-IMAPKIT_SCRIPT, IMAPKIT_PLUGINS (comma separated), IMAPKIT_TLS_PORT,
-IMAPKIT_SMTPPORT, IMAPKIT_REST_PORT, IMAPKIT_REST_HOST, IMAPKIT_REST_TOKEN,
-IMAPKIT_OAUTH_PORT, IMAPKIT_OAUTH_HOST, IMAPKIT_OAUTH_CONSENT,
-IMAPKIT_OAUTH_SECURE, IMAPKIT_OAUTH_ISSUER, IMAPKIT_QUIRKS and
-IMAPKIT_SCRIPT_SEED.
+IMAPKIT_SECURE, IMAPKIT_DEBUG, IMAPKIT_STORAGE, IMAPKIT_MAILDIR,
+IMAPKIT_CONFIG, IMAPKIT_SCRIPT, IMAPKIT_PLUGINS (comma separated),
+IMAPKIT_TLS_PORT, IMAPKIT_SMTPPORT, IMAPKIT_REST_PORT,
+IMAPKIT_REST_HOST, IMAPKIT_REST_TOKEN, IMAPKIT_OAUTH_PORT,
+IMAPKIT_OAUTH_HOST, IMAPKIT_OAUTH_CONSENT, IMAPKIT_OAUTH_SECURE,
+IMAPKIT_OAUTH_ISSUER, IMAPKIT_QUIRKS and IMAPKIT_SCRIPT_SEED.
 
 NB! If port or smtpPort values are below 1024 you most probably need to
 use sudo or run the command with administrator rights.

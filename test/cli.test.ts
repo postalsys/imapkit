@@ -46,23 +46,35 @@ describe('imapkit command', { skip: !built && 'run npm run build first' }, () =>
         });
     }
 
-    /** sends A1 CAPABILITY after the greeting and resolves with everything received until the tagged response */
-    function capability(port: number): Promise<string> {
+    /**
+     * Sends tagged commands one at a time after the greeting, each once the previous one is answered, and resolves
+     * with everything received until the tagged response of the last one
+     */
+    function commands(port: number, lines: string[]): Promise<string> {
         return new Promise<string>((resolve, reject) => {
             const socket = net.connect(port, 'localhost');
             let received = '';
+            let sent = 0;
+            const tagOf = (line: string) => line.split(' ')[0];
             socket.on('data', chunk => {
                 received += chunk.toString('binary');
-                if (/^\* (OK|PREAUTH)/.test(received) && !received.includes('A1 ')) {
-                    socket.write('A1 CAPABILITY\r\n');
+                const answered = sent ? new RegExp('^' + tagOf(lines[sent - 1] as string) + ' ', 'm').test(received) : /^\* (OK|PREAUTH)/.test(received);
+                if (!answered) {
+                    return;
                 }
-                if (/^A1 /m.test(received)) {
+                if (sent === lines.length) {
                     socket.end();
-                    resolve(received);
+                    return resolve(received);
                 }
+                socket.write(lines[sent++] + '\r\n');
             });
             socket.on('error', reject);
         });
+    }
+
+    /** sends A1 CAPABILITY after the greeting and resolves with everything received until the tagged response */
+    function capability(port: number): Promise<string> {
+        return commands(port, ['A1 CAPABILITY']);
     }
 
     it('starts a server that answers IMAP', async () => {
@@ -120,6 +132,43 @@ describe('imapkit command', { skip: !built && 'run npm run build first' }, () =>
             child.kill();
             fs.rmSync(dir, { recursive: true, force: true });
         }
+    });
+
+    it('loads the mailboxes of a directory with --maildir', async () => {
+        const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'imapkit-maildir-'));
+        fs.mkdirSync(path.join(dir, 'Work'));
+        fs.writeFileSync(path.join(dir, 'a.eml'), 'Subject: a\r\n\r\nA\r\n');
+        fs.writeFileSync(path.join(dir, 'b.eml'), 'Subject: b\r\n\r\nB\r\n');
+        fs.writeFileSync(path.join(dir, 'Work', 'c.eml'), 'Subject: c\r\n\r\nC\r\n');
+        const port = await freePort();
+        const child = spawn(process.execPath, [bin, '-p', String(port), '--maildir=' + dir], { stdio: ['ignore', 'pipe', 'inherit'] });
+        try {
+            await listening(child);
+            const transcript = await commands(port, ['A1 LOGIN testuser testpass', 'A2 STATUS INBOX (MESSAGES)', 'A3 STATUS Work (MESSAGES)']);
+            assert.match(transcript, /^\* STATUS "?INBOX"? \(MESSAGES 2\)\r$/m);
+            assert.match(transcript, /^\* STATUS "?Work"? \(MESSAGES 1\)\r$/m);
+        } finally {
+            child.kill();
+            fs.rmSync(dir, { recursive: true, force: true });
+        }
+    });
+
+    it('refuses --storage together with --maildir', () => {
+        assert.throws(
+            () => execFileSync(process.execPath, [bin, '-p', '0', '--storage=x.json', '--maildir=x'], { encoding: 'utf-8', stdio: 'pipe' }),
+            (err: { stderr: string }) => /--storage and --maildir can not be used together/.test(err.stderr)
+        );
+    });
+
+    it('refuses a --maildir that is not a directory', () => {
+        assert.throws(
+            () =>
+                execFileSync(process.execPath, [bin, '-p', '0', '--maildir=' + path.join(os.tmpdir(), 'imapkit-no-such-dir')], {
+                    encoding: 'utf-8',
+                    stdio: 'pipe'
+                }),
+            (err: { stderr: string }) => /Failed to start ImapKit: Not a directory/.test(err.stderr)
+        );
     });
 
     it('leaves plugins out with --quirk', async () => {

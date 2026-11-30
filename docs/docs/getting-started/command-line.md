@@ -29,6 +29,7 @@ Install the command with `npm install -g imapkit`, or run it from a project that
 | `-s`, `--secure`                          | `IMAPKIT_SECURE=true`       | Implicit TLS on the IMAP port, with the bundled self-signed certificate for `localhost`.                                                                                                                   |
 | `-d`, `--debug`                           | `IMAPKIT_DEBUG=true`        | Writes the IMAP traffic to the console.                                                                                                                                                                    |
 | `--storage=<path>`                        | `IMAPKIT_STORAGE`           | JSON file with the mailbox tree, the `storage` option. See [Storage](../guides/storage.md).                                                                                                                |
+| `--maildir=<path>`                        | `IMAPKIT_MAILDIR`           | Loads the mailbox tree from a Maildir++ directory or a directory of `.eml` files instead of a storage file, see [Mail files on disk](#mail-files-on-disk).                                                 |
 | `--config=<path>`                         | `IMAPKIT_CONFIG`            | JSON file with [server options](../reference/server-options.md), see [Configuration file](#configuration-file).                                                                                            |
 | `--script=<path>`                         | `IMAPKIT_SCRIPT`            | JSON file with [script rules](../faults/scripted-faults.md), a rule or a list of rules.                                                                                                                    |
 | `--plugin=<names>`                        | `IMAPKIT_PLUGINS`           | Plugins to load. Comma separated (`--plugin=IDLE,MOVE`) or repeated (`--plugin=IDLE --plugin=MOVE`). Names are case-insensitive and capability spellings like `LITERAL+` work too.                         |
@@ -46,7 +47,7 @@ Install the command with `npm install -g imapkit`, or run it from a project that
 | `--smtpPort=<port>`, `--smtp-port=<port>` | `IMAPKIT_SMTPPORT`          | Starts an SMTP server on this port that appends every message it receives to INBOX. Needs the optional `smtp-server` package, see [Installation](installation.md#optional-the-smtp-listener).              |
 | `-h`, `--help`                            |                             | Prints the options, every plugin with a short description, and sample config and storage files.                                                                                                            |
 
-A command line option wins over its environment variable, and both win over the config file. `--plugin` replaces the `plugins` list of the config file, `--storage` its `storage`, and `--script` its `script`.
+A command line option wins over its environment variable, and both win over the config file. `--plugin` replaces the `plugins` list of the config file, `--storage` and `--maildir` its `storage`, and `--script` its `script`. `--storage` and `--maildir` can not be used together.
 
 Ports below 1024 (143 and 993 included) usually need administrator rights. Pick a port such as 1143 for local use.
 
@@ -114,6 +115,23 @@ imapkit -p 1143 --plugin=SPECIAL-USE --storage=storage.json
 ```
 
 Without a storage file the server has an empty INBOX. The file is read once at startup and never written. See [Storage](../guides/storage.md) for every key (UIDs, UIDVALIDITY, internal dates, special-use attributes, ACLs and more).
+
+## Mail files on disk
+
+`--maildir` builds the mailbox tree from files instead of a storage file, which is handy for a large test corpus or a copy of a real mailbox:
+
+```bash
+imapkit -p 1143 --maildir=./corpus
+```
+
+Two layouts are recognized:
+
+- **Maildir++**, a directory with `cur` and `new` (or with `.Name` maildir folders, as Dovecot and Courier keep them). The messages of `new` and `cur` go to INBOX, a `.Work` folder becomes the mailbox `Work` and `.Work.Projects` becomes `Work/Projects`, a missing parent is a `\Noselect` name. Flags come from the `:2,` info of the file names (`D`, `F`, `R`, `S`, `T`, keyword letters are skipped), messages in `new` are `\Recent`, and `tmp` is ignored.
+- **A directory of `.eml` files**. They go to INBOX, and every subdirectory that holds `.eml` files somewhere below it becomes a mailbox of the same name. Other files and hidden entries are skipped.
+
+Messages get UIDs in file name order (numbers sorted as numbers), the modification time of a file is the internal date, and LF line breaks are converted to CRLF. Other mailboxes go into the `""` namespace with `/` as separator. Like a storage file, the files are read once at startup and never written: every change a client makes stays in memory. From code, `imapkit/lib/maildir` returns the same storage object, `imapkit({ storage: loadMaildir(dir) })`.
+
+All messages are kept in memory. The parsed MIME structure of the messages a client has fetched adds about a third to their size (a 710 MB corpus takes about 1 GB), so a large corpus may need a bigger heap than the default (`node --max-old-space-size=4096`). A JSON storage file can not hold that much: Node.js reads it into one string, which can not be larger than about 512 MB.
 
 ## Script file
 
