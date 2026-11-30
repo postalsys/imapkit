@@ -29,7 +29,7 @@ Point your IMAP client to `localhost:1143` and log in with user name `testuser` 
 
 `imapkit -p 1143 --tls-port=1993` also listens for implicit TLS (IMAPS) connections on port 1993, both ports serve the same mailboxes. `imapkit --smtpPort=1025` also starts an SMTP server that appends every message it receives to INBOX. SMTP needs the optional [smtp-server](https://www.npmjs.com/package/smtp-server) package, which is not installed with ImapKit: `npm install -g smtp-server` (or `npm install smtp-server` next to a local install).
 
-Run `imapkit --help` to see all command line options, the environment variables (`IMAPKIT_PORT`, `IMAPKIT_PLUGINS`, ...) and sample configuration data. For example, `imapkit -p 1143 --plugin=IDLE,MOVE,CONDSTORE --storage=storage.json` loads three plugins and the mailboxes of `storage.json`. `--maildir=<path>` loads the mailboxes from a Maildir++ directory or a directory of `.eml` files instead.
+Run `imapkit --help` to see all command line options, the environment variables (`IMAPKIT_PORT`, `IMAPKIT_PLUGINS`, ...) and sample configuration data. For example, `imapkit -p 1143 --plugin=IDLE,MOVE,CONDSTORE --storage=storage.json` loads three plugins and the mailboxes of `storage.json`. `--maildir=<path>` loads the mailboxes from a Maildir++ directory or a directory of `.eml` files instead. `--corpus` serves the [Synthetic Email Corpus](https://github.com/postalsys/synthetic-email-corpus), 11,637 realistic messages that are downloaded once into a cache (`imapkit corpus find quirk:bare-cr` shows where a message with a given feature is).
 
 ### Include as a Node.js module
 
