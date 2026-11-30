@@ -6,13 +6,15 @@ import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import imapkit from '../dist/esm/index.js';
 import { loadMaildir } from '../dist/esm/maildir.js';
+import { corpusSettings, corpusSummary, prepareCorpus, runCorpusCommand } from './corpus.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const packageData = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'package.json'), 'utf-8'));
 
-// Non-strict so that boolean flags also accept an explicit value (`--secure=true`)
-const { values: argv } = parseArgs({
+// Non-strict so that boolean flags also accept an explicit value (`--secure=true`, `--corpus=v1.0.2`)
+const { values: argv, positionals } = parseArgs({
     strict: false,
+    allowPositionals: true,
     options: {
         port: { type: 'string', short: 'p' },
         secure: { type: 'boolean', short: 's' },
@@ -35,9 +37,24 @@ const { values: argv } = parseArgs({
         'oauth-secure': { type: 'boolean' },
         'oauth-issuer': { type: 'string' },
         quirk: { type: 'string', multiple: true },
-        'script-seed': { type: 'string' }
+        'script-seed': { type: 'string' },
+        // a flag that also takes a version: --corpus, --corpus=latest, --corpus=v1.0.2
+        corpus: { type: 'boolean' },
+        'corpus-filter': { type: 'string', multiple: true },
+        'corpus-mutations': { type: 'boolean' },
+        // options of the imapkit corpus commands
+        limit: { type: 'string' },
+        json: { type: 'boolean' }
     }
 });
+
+if (positionals[0] === 'corpus') {
+    process.exit(await runCorpusCommand(positionals.slice(1), argv));
+}
+if (positionals.length) {
+    console.error('Unknown argument "%s", see imapkit --help', positionals[0]);
+    process.exit(2);
+}
 
 const isTrue = value => (value || '').toString().trim().toLowerCase() === 'true';
 
@@ -78,8 +95,18 @@ if (configLocation) {
     config = JSON.parse(fs.readFileSync(configLocation, 'utf-8'));
 }
 
-if (storageLocation && maildirLocation) {
-    console.error('Failed to start ImapKit: --storage and --maildir can not be used together');
+// the `corpus` key of the config file is read here, the server does not know it
+const corpus = corpusSettings(
+    {
+        // --corpus, --corpus=<version>, IMAPKIT_CORPUS=true or a version
+        version: argv.corpus ?? process.env.IMAPKIT_CORPUS,
+        filter: listOption(argv['corpus-filter'] || process.env.IMAPKIT_CORPUS_FILTER),
+        mutations: argv['corpus-mutations'] ?? (process.env.IMAPKIT_CORPUS_MUTATIONS ? isTrue(process.env.IMAPKIT_CORPUS_MUTATIONS) : undefined)
+    },
+    config
+);
+if ([storageLocation, maildirLocation, corpus].filter(Boolean).length > 1) {
+    console.error('Failed to start ImapKit: use only one of --storage, --maildir and --corpus');
     process.exit(1);
 }
 
@@ -158,10 +185,15 @@ if (argv.help) {
         config.smtp = { port: Number(smtpPort) };
     }
     let server;
+    let loadedCorpus = null;
     try {
         if (maildirLocation) {
             // read here, not with the other files above, so that --help does not read a large directory
             config.storage = loadMaildir(maildirLocation);
+        }
+        if (corpus) {
+            loadedCorpus = await prepareCorpus(corpus);
+            config.storage = loadedCorpus.corpus.storage;
         }
         server = imapkit(config);
     } catch (err) {
@@ -174,6 +206,9 @@ if (argv.help) {
         listening => {
             // the actual port, also for -p 0
             console.log('ImapKit successfully%s listening on port %s', isSecure ? ' and securely' : '', listening);
+            if (loadedCorpus) {
+                corpusSummary(loadedCorpus).forEach(line => console.log(line));
+            }
             if (server.tlsServer) {
                 console.log('ImapKit listening for TLS connections on port %s', server.tlsServer.address().port);
             }

@@ -154,4 +154,19 @@ function toTimestamp(date: DateParts): number {
     return Date.UTC(date.year, date.month, date.day, date.hours || 0, date.minutes || 0, date.seconds || 0) - offset * 60 * 1000;
 }
 
-export { MONTHS, monthIndex, isRealDate, isDateTime, dateKey, parseDateTime, parseHeaderDate, toTimestamp };
+/**
+ * Formats date parts as an RFC 3501 section 9 date-time ("14-Sep-2013 21:22:28 -0300"), keeping their zone
+ *
+ * @param {Object} date `{ day, month, year, hours, minutes, seconds, zone }`, see parseHeaderDate
+ * @return {String|null} date-time string, or null when the parts have no time, no numeric zone, or can not be one
+ */
+function formatDateTime(date: DateParts): string | null {
+    const pad = (value: number) => String(value).padStart(2, '0');
+    if (date.hours === undefined || !/^[+-]\d{4}$/.test(date.zone || '') || date.year > 9999) {
+        return null;
+    }
+    const value = `${pad(date.day)}-${MONTHS[date.month]}-${date.year} ${pad(date.hours)}:${pad(date.minutes || 0)}:${pad(date.seconds || 0)} ${date.zone}`;
+    return isDateTime(value) ? value : null;
+}
+
+export { MONTHS, monthIndex, isRealDate, isDateTime, dateKey, parseDateTime, parseHeaderDate, toTimestamp, formatDateTime };

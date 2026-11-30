@@ -9,6 +9,7 @@ import tls from 'node:tls';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { corpusArchive } from './helpers/corpus-fixture.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const bin = path.join(__dirname, '..', 'bin', 'imapkit.js');
@@ -153,11 +154,135 @@ describe('imapkit command', { skip: !built && 'run npm run build first' }, () =>
         }
     });
 
-    it('refuses --storage together with --maildir', () => {
-        assert.throws(
-            () => execFileSync(process.execPath, [bin, '-p', '0', '--storage=x.json', '--maildir=x'], { encoding: 'utf-8', stdio: 'pipe' }),
-            (err: { stderr: string }) => /--storage and --maildir can not be used together/.test(err.stderr)
-        );
+    it('refuses --storage together with --maildir or --corpus', () => {
+        for (const args of [
+            ['--storage=x.json', '--maildir=x'],
+            ['--maildir=x', '--corpus']
+        ]) {
+            assert.throws(
+                () => execFileSync(process.execPath, [bin, '-p', '0', ...args], { encoding: 'utf-8', stdio: 'pipe' }),
+                (err: { stderr: string }) => /use only one of --storage, --maildir and --corpus/.test(err.stderr)
+            );
+        }
+    });
+
+    describe('corpus', () => {
+        // a cache with the fixture archive under the pinned version name, a cached archive is used without a download
+        const cache = fs.mkdtempSync(path.join(os.tmpdir(), 'imapkit-corpus-cli-'));
+        const env = { ...process.env, IMAPKIT_CACHE_DIR: cache };
+        const run = (args: string[]) => execFileSync(process.execPath, [bin, ...args], { encoding: 'utf-8', stdio: 'pipe', env });
+        const fails = (args: string[], status: number, pattern: RegExp) =>
+            assert.throws(
+                () => run(args),
+                (err: { status: number; stderr: string; stdout: string }) => err.status === status && pattern.test(err.stderr + err.stdout)
+            );
+        const restore = () => fs.writeFileSync(path.join(cache, 'synthetic-email-corpus-v1.0.2.tar.gz'), corpusArchive('v1.0.2'));
+        restore();
+
+        it('serves the corpus with --corpus', async () => {
+            const port = await freePort();
+            const child = spawn(process.execPath, [bin, '-p', String(port), '--corpus', '--corpus-filter=lang:en,lang:ru'], {
+                stdio: ['ignore', 'pipe', 'pipe'],
+                env
+            });
+            let stderr = '';
+            child.stderr?.on('data', chunk => (stderr += chunk));
+            try {
+                await listening(child, /CC BY 4\.0/);
+                const transcript = await commands(port, ['A1 LOGIN testuser testpass', 'A2 STATUS Junk (MESSAGES UIDNEXT)', 'A3 STATUS INBOX (MESSAGES)']);
+                assert.match(transcript, /^\* STATUS "?Junk"? \(MESSAGES 3 UIDNEXT 4\)\r$/m);
+                assert.match(transcript, /^\* STATUS "?INBOX"? \(MESSAGES 2\)\r$/m);
+                assert.match(stderr, /^Loading corpus v1\.0\.2 \(lang:en lang:ru\) \.\.\.$/m);
+            } finally {
+                child.kill();
+            }
+        });
+
+        it('takes the corpus from the config file and IMAPKIT_CORPUS', async () => {
+            const config = path.join(cache, 'config.json');
+            fs.writeFileSync(config, JSON.stringify({ corpus: { version: 'v1.0.2', mutations: true } }));
+            for (const [args, extraEnv] of [
+                [['--config=' + config], {}],
+                [[], { IMAPKIT_CORPUS: 'true', IMAPKIT_CORPUS_MUTATIONS: 'true' }]
+            ] as [string[], Record<string, string>][]) {
+                const port = await freePort();
+                const child = spawn(process.execPath, [bin, '-p', String(port), ...args], {
+                    stdio: ['ignore', 'pipe', 'ignore'],
+                    env: { ...env, ...extraEnv }
+                });
+                try {
+                    await listening(child, /CC BY 4\.0/);
+                    const transcript = await commands(port, ['A1 LOGIN testuser testpass', 'A2 STATUS Broken (MESSAGES)']);
+                    assert.match(transcript, /^\* STATUS "?Broken"? \(MESSAGES 1\)\r$/m);
+                } finally {
+                    child.kill();
+                }
+            }
+        });
+
+        it('lists, finds and cleans with imapkit corpus', () => {
+            assert.match(run(['corpus', 'list']), /^v1\.0\.2 +\d+ MB +yes +\S+synthetic-email-corpus-v1\.0\.2\.tar\.gz$/m);
+            assert.equal(JSON.parse(run(['corpus', 'list', '--json']))[0].pinned, true);
+            assert.match(run(['corpus', 'pull']), /^v1\.0\.2 is cached at /);
+
+            const found = JSON.parse(run(['corpus', 'find', 'quirk:bare-cr', '--json']));
+            assert.deepEqual(
+                found.map((item: { id: string; path: string; uid: number }) => [item.id, item.path, item.uid]),
+                [
+                    ['sc-000002', 'INBOX', 2],
+                    ['sc-000004', 'Junk', 1]
+                ]
+            );
+            const table = execFileSync(process.execPath, [bin, 'corpus', 'find', 'thread:any', '--limit=1'], { encoding: 'utf-8', env, stdio: 'pipe' });
+            assert.match(table, /^ID +MAILBOX +UID +CATEGORY +LANG +THREAD\n/);
+            assert.match(table, /^sc-000001 +INBOX +1 +personal +en +thr-sc-000001$/m);
+            assert.equal(table.trim().split('\n').length, 2);
+
+            assert.match(run(['corpus', 'clean', '9.9.9']), /^Nothing to remove/);
+            assert.match(run(['corpus', 'clean']), /^Removed v1\.0\.2, \d+ MB$/m);
+            assert.match(run(['corpus', 'list']), /^No corpus is cached in /);
+            restore();
+        });
+
+        it('refuses wrong usage with status 2', () => {
+            fails(['corpus', 'bogus'], 2, /Unknown command "imapkit corpus bogus"/);
+            fails(['corpus', 'find'], 2, /needs at least one key:value term/);
+            fails(['corpus', 'find', 'x:y'], 1, /Invalid corpus filter "x:y"/);
+            fails(['corpus', 'find', 'lang:en', '--limit=x'], 2, /--limit must be a number/);
+            fails(['corpus', 'pull', 'a', 'b'], 2, /takes one version/);
+            fails(['bogus'], 2, /Unknown argument "bogus"/);
+            assert.match(run(['corpus']), /^Usage: imapkit corpus <command>/);
+        });
+
+        it('draws download progress as a bar on a terminal and as lines in a log', async () => {
+            // a variable path: bin/ is plain JavaScript without type declarations
+            const cliModule = '../bin/corpus.js';
+            const { progressReporter } = await import(cliModule);
+            const release = { version: 'v1.0.2', size: 400 * 1024 * 1024 };
+            for (const isTTY of [true, false]) {
+                let output = '';
+                const stream = { isTTY, columns: 80, write: (text: string) => (output += text) };
+                const reporter = progressReporter(stream);
+                reporter.start(release, '/cache/x.tar.gz');
+                for (const received of [0, 100, 200, 300, 400]) {
+                    reporter.progress({ received: received * 1024 * 1024, total: release.size });
+                }
+                reporter.done();
+                assert.match(output, /^Downloading synthetic-email-corpus v1\.0\.2 \(400 MB\) to \/cache\/x\.tar\.gz\n/);
+                assert.match(output, /Downloaded and verified in \d+\.\ds\n$/);
+                if (isTTY) {
+                    // the bar is redrawn in place, the last one is full
+                    assert.ok(output.includes('\r\u001b[2K  ##########'), 'redrawn in place');
+                    assert.ok(output.includes(' 400 MB/400 MB  100%'), 'full bar');
+                    assert.ok(!output.includes(' 25% ('));
+                } else {
+                    assert.ok(!output.includes('\u001b') && !output.includes('\r'));
+                    assert.deepEqual(output.match(/^ {2}\d+% .*$/gm), ['  25% (100 MB of 400 MB)', '  50% (200 MB of 400 MB)', '  75% (300 MB of 400 MB)']);
+                }
+            }
+        });
+
+        it('cleans up', () => fs.rmSync(cache, { recursive: true, force: true }));
     });
 
     it('refuses a --maildir that is not a directory', () => {

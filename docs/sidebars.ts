@@ -22,6 +22,7 @@ const sidebars: SidebarsConfig = {
             items: [
                 'guides/writing-client-tests',
                 'guides/storage',
+                'guides/synthetic-corpus',
                 'guides/authentication',
                 'guides/oauth',
                 'guides/strict-by-design',

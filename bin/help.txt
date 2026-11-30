@@ -11,6 +11,7 @@ use smtpPort option. It needs the smtp-server package, which is not
 installed with ImapKit (npm install -g smtp-server).
 
 Usage: imapkit [OPTS]
+       imapkit corpus <pull|list|find|clean> (see below)
 
   -p <port>, --port=<port> Port number to listen to, defaults to 143
   -s, --secure=true        Starts a secure server, defaults port to 993
@@ -22,6 +23,14 @@ Usage: imapkit [OPTS]
                            (subdirectories with *.eml files become
                            mailboxes). The files are read once at start
                            and never changed
+  --corpus[=version]       Serves the Synthetic Email Corpus (11,637
+                           messages), downloaded once into the cache.
+                           Without a version the release pinned in this
+                           ImapKit version, or a version, or latest. See
+                           "Synthetic Email Corpus" below
+  --corpus-filter=<terms>  Loads only the corpus messages that match,
+                           e.g. lang:et or quirk:bare-cr
+  --corpus-mutations       Adds the broken corpus variants as "Broken"
   --config=<config>        Path to config JSON file
   --script=<path>          Path to a JSON file with script rules that
                            make the server misbehave on purpose (see
@@ -59,7 +68,9 @@ IMAPKIT_CONFIG, IMAPKIT_SCRIPT, IMAPKIT_PLUGINS (comma separated),
 IMAPKIT_TLS_PORT, IMAPKIT_SMTPPORT, IMAPKIT_REST_PORT,
 IMAPKIT_REST_HOST, IMAPKIT_REST_TOKEN, IMAPKIT_OAUTH_PORT,
 IMAPKIT_OAUTH_HOST, IMAPKIT_OAUTH_CONSENT, IMAPKIT_OAUTH_SECURE,
-IMAPKIT_OAUTH_ISSUER, IMAPKIT_QUIRKS and IMAPKIT_SCRIPT_SEED.
+IMAPKIT_OAUTH_ISSUER, IMAPKIT_QUIRKS, IMAPKIT_SCRIPT_SEED,
+IMAPKIT_CORPUS (true or a version), IMAPKIT_CORPUS_FILTER,
+IMAPKIT_CORPUS_MUTATIONS and IMAPKIT_CACHE_DIR.
 
 NB! If port or smtpPort values are below 1024 you most probably need to
 use sudo or run the command with administrator rights.
@@ -109,6 +120,23 @@ password: pick an account and click Allow or Deny. The email claim is
 the user name, so use address-style user names for OAuth tests. Load
 SASL-IR with XOAUTH2 or OAUTHBEARER to log in to IMAP with the tokens.
 More clients, scopes and policies go into "oauth" of the --config file.
+
+Synthetic Email Corpus
+----------------------
+
+--corpus downloads the Synthetic Email Corpus once (about 420 MB, the
+SHA-256 digest is checked) into the cache directory and serves it:
+personal, business and transactional mail in INBOX, then Lists,
+Newsletters, Alerts, Invitations, Bounces, and Junk for everything that
+came from a spam folder. Threads stay in the mailbox of their first
+message, UIDs follow the corpus ids. IMAPKIT_CACHE_DIR changes the
+cache directory.
+
+  imapkit corpus pull [version]   Downloads a release into the cache
+  imapkit corpus list             Lists the cached releases
+  imapkit corpus find <terms...>  Shows mailbox and UID of the messages
+                                  that match, e.g. quirk:bare-cr lang:et
+  imapkit corpus clean [version]  Removes cached releases
 
 Scripted faults
 ---------------
