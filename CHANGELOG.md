@@ -1,5 +1,13 @@
 # Changelog
 
+## [5.6.0](https://github.com/postalsys/imapkit/compare/v5.5.0...v5.6.0) (2026-11-30)
+
+
+### Features
+
+* --corpus downloads the smaller, faster messages pack ([a86c48f](https://github.com/postalsys/imapkit/commit/a86c48f580acc29052f9475cea942b17fb2719db))
+* --corpus downloads the smaller, faster messages pack ([50bcca5](https://github.com/postalsys/imapkit/commit/50bcca5f0369479ab07400640edbd6601215a028))
+
 ## [5.5.0](https://github.com/postalsys/imapkit/compare/v5.4.0...v5.5.0) (2026-11-30)
 
 
