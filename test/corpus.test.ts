@@ -10,6 +10,7 @@ import path from 'node:path';
 import type { AddressInfo } from 'node:net';
 import {
     PINNED_CORPUS,
+    PINNED_CORPUS_PACK,
     archivePath,
     cacheDir,
     cachedVersions,
@@ -25,10 +26,15 @@ import {
 import type { CorpusRelease, DownloadProgress } from '../src/corpus.js';
 import { readTarGz } from '../src/tar.js';
 import { setupServer } from './helpers/index.js';
-import { corpusArchive, ENTRIES, message } from './helpers/corpus-fixture.js';
+import { corpusArchive, corpusPack, ENTRIES, HAS_ZSTD, message } from './helpers/corpus-fixture.js';
+import { readPack, zstdAvailable } from '../src/pack.js';
 
 const ARCHIVE = corpusArchive();
 const SHA256 = crypto.createHash('sha256').update(ARCHIVE).digest('hex');
+// messages packs need zstd (Node.js 22.15 and newer, Bun, Deno), older runtimes use the archive
+const PACK = HAS_ZSTD ? corpusPack() : Buffer.alloc(0);
+const PACK_SHA256 = crypto.createHash('sha256').update(PACK).digest('hex');
+const noZstd = !HAS_ZSTD && 'this runtime has no zstd';
 
 function tempDir(): string {
     return fs.mkdtempSync(path.join(os.tmpdir(), 'imapkit-corpus-'));
@@ -232,6 +238,17 @@ describe('corpus download', () => {
                                 tag_name: version,
                                 assets: [
                                     { name: 'other.txt', browser_download_url: base + '/other', size: 1, digest: null },
+                                    // v6.6.6 is a release from before the packs
+                                    ...(version === 'v6.6.6'
+                                        ? []
+                                        : [
+                                              {
+                                                  name: 'synthetic-email-corpus-' + version + '.messages.zst',
+                                                  browser_download_url: base + '/pack/' + version,
+                                                  size: PACK.length,
+                                                  digest: 'sha256:' + PACK_SHA256
+                                              }
+                                          ]),
                                     {
                                         name: 'synthetic-email-corpus-' + version + '.tar.gz',
                                         browser_download_url: base + '/download/' + version,
@@ -243,11 +260,12 @@ describe('corpus download', () => {
                         );
                         return;
                     }
+                    const body = url.startsWith('/pack/') ? PACK : behavior.body;
                     const range = /^bytes=(\d+)-$/.exec(req.headers.range || '');
                     if (range && !behavior.ignoreRange) {
-                        res.writeHead(206).end(behavior.body.subarray(Number(range[1])));
+                        res.writeHead(206).end(body.subarray(Number(range[1])));
                     } else {
-                        res.writeHead(200).end(behavior.body);
+                        res.writeHead(200).end(body);
                     }
                 });
                 server.listen(0, '127.0.0.1', () => {
@@ -258,19 +276,30 @@ describe('corpus download', () => {
     );
     after(() => new Promise<void>(resolve => server.close(() => resolve())));
 
-    const release = (): CorpusRelease => ({ version: 'v9.9.9', url: base + '/download/v9.9.9', sha256: SHA256, size: ARCHIVE.length });
+    const release = (): CorpusRelease => ({ version: 'v9.9.9', url: base + '/download/v9.9.9', sha256: SHA256, size: ARCHIVE.length, kind: 'archive' });
 
     it('resolves the pinned release without a request, others through the GitHub API', async () => {
         requests.length = 0;
-        assert.equal(await resolveRelease(), PINNED_CORPUS);
-        assert.equal(await resolveRelease(true), PINNED_CORPUS);
-        assert.equal(await resolveRelease('1.0.2', { apiBase: base }), PINNED_CORPUS);
+        assert.equal(await resolveRelease(undefined, { pack: false }), PINNED_CORPUS);
+        assert.equal(await resolveRelease(true, { pack: true }), PINNED_CORPUS_PACK);
+        assert.equal(await resolveRelease('1.0.2', { apiBase: base, pack: false }), PINNED_CORPUS);
+        // the pack when this runtime can read it
+        assert.equal(await resolveRelease(), zstdAvailable() ? PINNED_CORPUS_PACK : PINNED_CORPUS);
         assert.equal(requests.length, 0);
-        assert.deepEqual(await resolveRelease('latest', { apiBase: base }), release());
+        assert.deepEqual(await resolveRelease('latest', { apiBase: base, pack: false }), release());
+        assert.deepEqual(await resolveRelease('latest', { apiBase: base, pack: true }), {
+            version: 'v9.9.9',
+            url: base + '/pack/v9.9.9',
+            sha256: PACK_SHA256,
+            size: PACK.length,
+            kind: 'pack'
+        });
+        // a release without a pack
+        assert.equal((await resolveRelease('6.6.6', { apiBase: base, pack: true })).kind, 'archive');
         assert.equal((await resolveRelease('7.7.7', { apiBase: base })).version, 'v7.7.7');
-        assert.equal(requests[1]!.url, '/repos/postalsys/synthetic-email-corpus/releases/tags/v7.7.7');
+        assert.equal(requests.at(-1)!.url, '/repos/postalsys/synthetic-email-corpus/releases/tags/v7.7.7');
         await assert.rejects(resolveRelease('v0.0.0', { apiBase: base }), /Corpus release v0.0.0 does not exist/);
-        await assert.rejects(resolveRelease('v8.8.8', { apiBase: base }), /has no SHA-256 digest/);
+        await assert.rejects(resolveRelease('v8.8.8', { apiBase: base, pack: false }), /has no SHA-256 digest/);
     });
 
     it('downloads, checks the digest and reports progress', async () => {
@@ -328,15 +357,200 @@ describe('corpus download', () => {
             assert.equal(requests.length, 1);
 
             const started: string[] = [];
-            const fresh = await ensureCorpus('v7.7.7', { dir, apiBase: base, onDownload: r => started.push(r.version) });
+            const fresh = await ensureCorpus('v7.7.7', { dir, apiBase: base, pack: false, onDownload: r => started.push(r.version) });
             assert.equal(fresh.downloaded, true);
             assert.deepEqual(started, ['v7.7.7']);
-            const loaded = await loadCorpus({ version: 'v7.7.7', dir, apiBase: base, filter: 'id:sc-000007' });
+            const loaded = await loadCorpus({ version: 'v7.7.7', dir, apiBase: base, pack: false, filter: 'id:sc-000007' });
             assert.equal(loaded.version, 'v7.7.7');
             assert.equal(loaded.counts.Bounces, 1);
         } finally {
             fs.rmSync(dir, { recursive: true, force: true });
         }
+    });
+
+    it('downloads the messages pack when the runtime has zstd, and prefers a cached pack', { skip: noZstd }, async () => {
+        const dir = cacheWith();
+        try {
+            const fresh = await ensureCorpus('v7.7.7', { dir, apiBase: base, pack: true });
+            assert.deepEqual(fresh, { version: 'v7.7.7', file: archivePath('v7.7.7', dir, 'pack'), downloaded: true });
+            assert.ok(fs.readFileSync(fresh.file).equals(PACK));
+            // a cached archive is used while there is no pack, without a request
+            requests.length = 0;
+            assert.equal((await ensureCorpus('v9.9.9', { dir, apiBase: base, pack: true })).file, archivePath('v9.9.9', dir));
+            fs.copyFileSync(fresh.file, archivePath('v9.9.9', dir, 'pack'));
+            assert.equal((await ensureCorpus('v9.9.9', { dir, apiBase: base, pack: true })).file, archivePath('v9.9.9', dir, 'pack'));
+            assert.equal((await ensureCorpus('v9.9.9', { dir, apiBase: base, pack: false })).file, archivePath('v9.9.9', dir));
+            assert.equal(requests.length, 0);
+            // exact (imapkit corpus pull) downloads the pack although the archive is cached
+            const pulled = await ensureCorpus('v8.0.0', { dir: cacheWith('v8.0.0'), apiBase: base, pack: true, exact: true });
+            assert.equal(pulled.downloaded, true);
+            assert.match(pulled.file, /synthetic-email-corpus-v8\.0\.0\.messages\.zst$/);
+            fs.rmSync(path.dirname(pulled.file), { recursive: true, force: true });
+            assert.deepEqual(
+                cachedVersions(dir).map(item => [item.version, item.kind]),
+                [
+                    ['v9.9.9', 'pack'],
+                    ['v9.9.9', 'archive'],
+                    ['v7.7.7', 'pack']
+                ]
+            );
+        } finally {
+            fs.rmSync(dir, { recursive: true, force: true });
+        }
+    });
+});
+
+describe('messages pack', { skip: noZstd }, () => {
+    const dir = tempDir();
+    const file = archivePath('v9.9.9', dir, 'pack');
+    after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    before(() => {
+        fs.writeFileSync(file, PACK);
+        fs.writeFileSync(archivePath('v9.9.9', dir), ARCHIVE);
+    });
+
+    it('reads the files in index order, stops once done', async () => {
+        const read: Record<string, string> = {};
+        const names: string[] = [];
+        await readPack(
+            file,
+            name => {
+                names.push(name);
+                return name.startsWith('messages/');
+            },
+            (name, data) => {
+                read[name] = data.toString('latin1');
+            }
+        );
+        assert.deepEqual(names.slice(0, 3), ['manifest/corpus.jsonl', 'manifest/mutations.jsonl', 'messages/sc-000001.eml']);
+        assert.equal(Object.keys(read).length, ENTRIES.length);
+        assert.equal(read['messages/sc-000002.eml'], message('sc-000002', 'Wed, 2 Mar 2005 09:00:00 -0500'));
+        const some: string[] = [];
+        await readPack(
+            file,
+            name => name.endsWith('.eml'),
+            name => some.push(name),
+            () => some.length === 2
+        );
+        assert.deepEqual(some, ['messages/sc-000001.eml', 'messages/sc-000002.eml']);
+    });
+
+    it('loads the same storage as the archive', async () => {
+        for (const options of [{}, { mutations: true }, { filter: 'lang:ru', mutations: true }]) {
+            const fromPack = await loadCorpusArchive(file, options);
+            const fromArchive = await loadCorpusArchive(archivePath('v9.9.9', dir), options);
+            assert.equal(fromPack.version, 'v9.9.9');
+            assert.deepEqual(fromPack.counts, fromArchive.counts);
+            assert.deepEqual(fromPack.storage, fromArchive.storage);
+        }
+    });
+
+    it('reads files that span many read chunks', async () => {
+        const large = path.join(dir, 'synthetic-email-corpus-v9.9.7.messages.zst');
+        // a large file in the middle and an index of many entries, both span chunks of the stream
+        const filler = Array.from({ length: 3000 }, (_, i) => ({ name: 'oracle/x-' + i + '-' + 'y'.repeat(60) + '.json', data: String(i) }));
+        const big = 'X'.repeat(700 * 1024) + 'end';
+        fs.writeFileSync(
+            large,
+            corpusPack('v9.9.7', [...filler, { name: 'messages/zz-large.eml', data: big }, { name: 'messages/zz-after.eml', data: 'after' }])
+        );
+        const read: Record<string, string> = {};
+        await readPack(
+            large,
+            name => name.startsWith('messages/zz-'),
+            (name, data) => {
+                read[name] = data.toString('latin1');
+            }
+        );
+        assert.equal(read['messages/zz-large.eml'], big);
+        assert.equal(read['messages/zz-after.eml'], 'after');
+    });
+
+    it('rejects a missing file and an index that does not match the data', async () => {
+        await assert.rejects(
+            readPack(
+                path.join(dir, 'missing.messages.zst'),
+                () => true,
+                () => {}
+            ),
+            /ENOENT/
+        );
+        await assert.rejects(
+            readTarGz(
+                path.join(dir, 'missing.tar.gz'),
+                () => true,
+                () => {}
+            ),
+            /ENOENT/
+        );
+        const zstd = (await import('node:zlib')) as unknown as { zstdCompressSync: (data: Buffer) => Buffer };
+        const index = Buffer.from(
+            JSON.stringify({
+                version: 'v1',
+                files: [
+                    { name: 'a', offset: 0, size: 1, mtime: 0 },
+                    { name: 'b', offset: 5, size: 1, mtime: 0 }
+                ]
+            })
+        );
+        const length = Buffer.alloc(4);
+        length.writeUInt32LE(index.length);
+        const bad = path.join(dir, 'bad.messages.zst');
+        fs.writeFileSync(bad, zstd.zstdCompressSync(Buffer.concat([Buffer.from('SCPACK01'), length, index, Buffer.from('ab')])));
+        await assert.rejects(
+            readPack(
+                bad,
+                () => true,
+                () => {}
+            ),
+            /b is not where the index says/
+        );
+    });
+
+    it('reads an empty file and refuses what is not a pack', async () => {
+        const withEmpty = path.join(dir, 'synthetic-email-corpus-v9.9.8.messages.zst');
+        fs.writeFileSync(withEmpty, corpusPack('v9.9.8', [{ name: 'messages/zz-empty.eml', data: '' }]));
+        const seen: [string, number][] = [];
+        await readPack(
+            withEmpty,
+            name => name.endsWith('empty.eml'),
+            (name, data) => seen.push([name, data.length])
+        );
+        assert.deepEqual(seen, [['messages/zz-empty.eml', 0]]);
+
+        const other = path.join(dir, 'other.messages.zst');
+        const zstd = (await import('node:zlib')) as unknown as { zstdCompressSync: (data: Buffer) => Buffer };
+        fs.writeFileSync(other, zstd.zstdCompressSync(Buffer.from('NOTAPACK and more text after it')));
+        await assert.rejects(
+            readPack(
+                other,
+                () => true,
+                () => {}
+            ),
+            /is not a messages pack/
+        );
+        fs.writeFileSync(other, zstd.zstdCompressSync(Buffer.from('short')));
+        await assert.rejects(
+            readPack(
+                other,
+                () => true,
+                () => {}
+            ),
+            /is not a messages pack/
+        );
+    });
+});
+
+describe('messages pack without zstd', { skip: zstdAvailable() && 'this runtime has zstd' }, () => {
+    it('explains that zstd is missing', async () => {
+        await assert.rejects(
+            readPack(
+                'x.messages.zst',
+                () => true,
+                () => {}
+            ),
+            /needs zstd/
+        );
     });
 });
 
