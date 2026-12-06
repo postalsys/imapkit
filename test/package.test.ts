@@ -38,8 +38,6 @@ describe('Built package', { skip: !built && 'run npm run build first' }, () => {
         assert.ok(imapkit.TAG_REGEX instanceof RegExp);
         assert.equal(typeof imapkit.IMAPServer, 'function');
         assert.equal(typeof imapkit.ImapKitError, 'function');
-        // the old entry point path
-        assert.equal(require(packageName + '/lib/server'), imapkit);
 
         const server = imapkit({ plugins: ['IDLE'] });
         assert.ok(server instanceof imapkit.IMAPServer);
@@ -47,16 +45,21 @@ describe('Built package', { skip: !built && 'run npm run build first' }, () => {
         await close(server);
     });
 
-    it('keeps the CommonJS shape of the modules under lib/', () => {
+    it('exports only the documented modules under lib/', () => {
         // a module with a default export loads as that export, with its named exports as properties
-        const mailboxName = require(packageName + '/lib/mailbox-name');
-        assert.equal(typeof mailboxName, 'function');
-        assert.equal(mailboxName.encode('Ä'), '&AMQ-');
-        const idle = require(packageName + '/lib/plugins/idle');
-        assert.equal(typeof idle, 'function');
-        assert.deepEqual(require(packageName + '/lib/plugins/qresync').requires, ['ENABLE', 'CONDSTORE']);
+        assert.equal(typeof require(packageName + '/lib/mock-client'), 'function');
         // a module with only named exports loads as the exports object
-        assert.equal(typeof require(packageName + '/lib/command-states').states.AUTHENTICATED, 'object');
+        assert.equal(typeof require(packageName + '/lib/maildir').loadMaildir, 'function');
+        assert.equal(typeof require(packageName + '/lib/corpus').loadCorpus, 'function');
+        // 6.0 removed the deep imports of the hoodiecrow layout
+        for (const removed of ['/lib/server', '/lib/plugins/idle', '/lib/mailbox-name', '/lib/command-states.js']) {
+            assert.throws(() => require(packageName + removed), { code: 'ERR_PACKAGE_PATH_NOT_EXPORTED' }, removed);
+        }
+    });
+
+    it('loads the documented lib/ modules as ES modules', async () => {
+        assert.equal(typeof (await import(packageName + '/lib/mock-client')).default, 'function');
+        assert.equal(typeof (await import(packageName + '/lib/maildir')).loadMaildir, 'function');
     });
 
     // smtp-server is an optional peer dependency, the package loads it only for SMTP

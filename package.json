@@ -8,8 +8,7 @@
     "typesVersions": {
         "*": {
             "lib/*": [
-                "dist/cjs/*.d.ts",
-                "dist/cjs/*/index.d.ts"
+                "dist/cjs/*.d.ts"
             ]
         }
     },
@@ -22,21 +21,17 @@
             "types": "./dist/esm/index.d.ts",
             "default": "./dist/browser/imapkit.js"
         },
-        "./lib/server": {
-            "import": "./dist/esm/index.js",
-            "require": "./dist/cjs/index.js"
+        "./lib/corpus": {
+            "import": "./dist/esm/corpus.js",
+            "require": "./dist/cjs/corpus.js"
         },
-        "./lib/server.js": {
-            "import": "./dist/esm/index.js",
-            "require": "./dist/cjs/index.js"
+        "./lib/maildir": {
+            "import": "./dist/esm/maildir.js",
+            "require": "./dist/cjs/maildir.js"
         },
-        "./lib/*.js": {
-            "import": "./dist/esm/*.js",
-            "require": "./dist/cjs/*.js"
-        },
-        "./lib/*": {
-            "import": "./dist/esm/*.js",
-            "require": "./dist/cjs/*.js"
+        "./lib/mock-client": {
+            "import": "./dist/esm/mock-client.js",
+            "require": "./dist/cjs/mock-client.js"
         },
         "./package.json": "./package.json"
     },
@@ -91,7 +86,7 @@
     },
     "devDependencies": {
         "@eslint/js": "10.0.1",
-        "@types/node": "20.19.43",
+        "@types/node": "22.20.7",
         "@types/smtp-server": "3.5.13",
         "buffer": "6.0.3",
         "esbuild": "0.28.2",
@@ -107,7 +102,7 @@
         "typescript-eslint": "8.72.1"
     },
     "engines": {
-        "node": ">=20.0.0"
+        "node": ">=22.0.0"
     },
     "peerDependencies": {
         "smtp-server": "^3.19.17"

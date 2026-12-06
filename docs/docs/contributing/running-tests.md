@@ -43,7 +43,7 @@ Test files start their servers on random ports, so the runner runs them in paral
 
 ### Bun and Deno
 
-CI runs the whole suite on the latest Bun and Deno releases next to Node.js 20, 22 and 24. Deno does not pass a `done` callback to `node:test` hooks, so hooks in the tests return promises. Keep that pattern when adding hooks.
+CI runs the whole suite on the latest Bun and Deno releases next to Node.js 22 and 24. Deno does not pass a `done` callback to `node:test` hooks, so hooks in the tests return promises. Keep that pattern when adding hooks.
 
 ## Formatting
 

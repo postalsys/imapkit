@@ -15,7 +15,7 @@ import { hasSequenceSetKey } from './commands/handlers/search.js';
 import { isSequenceSet } from './numbers.js';
 import { restoreNilAtoms, isAtom } from './arguments.js';
 import { refuseMissingTarget } from './commands/append.js';
-import { DEFAULT_SESSION_TIMEOUT, storeError, expungeMessages, notifyFlagChanges } from './store-operations.js';
+import { REMOVED_SESSION_TIMEOUT, storeError, expungeMessages, notifyFlagChanges } from './store-operations.js';
 import { Control, checkUserOAuth } from './control.js';
 import { resolveQuirks } from './quirks.js';
 import { validateStorage } from './storage-schema.js';
@@ -387,8 +387,7 @@ class IMAPServer extends Stream {
                       testuser: {
                           password: 'testpass',
                           xoauth2: {
-                              accessToken: 'testtoken',
-                              sessionTimeout: DEFAULT_SESSION_TIMEOUT
+                              accessToken: 'testtoken'
                           }
                       }
                   }
@@ -396,6 +395,9 @@ class IMAPServer extends Stream {
         // a typo in an OAuth consent policy fails here
         for (const name of Object.keys(this.users)) {
             const user = this.users[name];
+            if (user && user.xoauth2 && typeof user.xoauth2 === 'object' && 'sessionTimeout' in user.xoauth2) {
+                throw new Error('users[' + JSON.stringify(name) + ']: ' + REMOVED_SESSION_TIMEOUT);
+            }
             if (user && user.oauth !== undefined) {
                 user.oauth = checkUserOAuth(user.oauth, 'users[' + JSON.stringify(name) + '].oauth');
             }
@@ -553,6 +555,9 @@ class IMAPServer extends Stream {
 
     /**
      * Starts accepting connections, takes the arguments of `net.Server#listen()`
+     *
+     * @deprecated since 6.0, use `start()`, which also starts the TLS, SMTP, REST and OAuth listeners of the options
+     *   and resolves with the port. `listen()` keeps working until a later major release
      */
     listen(port?: number, listeningListener?: () => void): void;
     listen(port: number, hostname: string, listeningListener?: () => void): void;
@@ -561,6 +566,13 @@ class IMAPServer extends Stream {
         (this.server.listen as (...listenArgs: unknown[]) => unknown).apply(this.server, args);
     }
 
+    /**
+     * Closes the IMAP listener and every connection
+     *
+     * @deprecated since 6.0, use `stop()`, which also closes the other listeners and resolves when everything is
+     *   closed. `close()` keeps working until a later major release
+     * @param {Function} [callback] Called once the listeners are closed
+     */
     close(callback?: (err?: Error) => void): void {
         this.closeListeners(true);
         this.closeImapListeners(callback);

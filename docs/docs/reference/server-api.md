@@ -54,20 +54,21 @@ const { storageSchema, validateStorage, ImapKitError } = imapkit;
 
 `imapkit.default` is the factory too, which is what TypeScript and Babel compiled `import imapkit from 'imapkit'` code reads.
 
-### Deep imports
+### Modules under lib/
 
-The `exports` map of the package keeps the old `imapkit/lib/...` paths working in both module formats:
+Next to the package root and `imapkit/browser`, the `exports` map of the package has three modules, in both module formats:
 
-| Path                   | Resolves to                                                                                    |
-| ---------------------- | ---------------------------------------------------------------------------------------------- |
-| `imapkit/lib/server`   | the package root, the same as `imapkit`                                                        |
-| `imapkit/lib/<module>` | a compiled module from `src/`, such as `imapkit/lib/plugins/idle` or `imapkit/lib/mock-client` |
+| Path                      | What it is                                                                                     |
+| ------------------------- | ---------------------------------------------------------------------------------------------- |
+| `imapkit/lib/mock-client` | `mockClient(port, host, commands, debug, callback)`, a scripted IMAP client for tests          |
+| `imapkit/lib/maildir`     | `loadMaildir(dir)`, a storage object from a Maildir++ directory or a directory of `.eml` files |
+| `imapkit/lib/corpus`      | `loadCorpus(options)`, the storage of a Synthetic Email Corpus release                         |
 
-In CommonJS a module with a default export loads as that export with its named exports as properties (`require('imapkit/lib/plugins/idle')` is the plugin function). A module with only named exports loads as the exports object.
+In CommonJS a module with a default export loads as that export with its named exports as properties (`require('imapkit/lib/maildir')` is `loadMaildir`, and `.loadMaildir` is the same function).
 
-`imapkit/lib/mock-client` is handy in tests: `mockClient(port, host, commands, debug, callback)` replays IMAP command strings like a well behaved client (it waits for each tagged response and for `+` continuations) and calls `callback` with everything the server sent, as a Buffer. [Custom Plugins](./custom-plugins.md#test-the-plugin) uses it.
+`imapkit/lib/mock-client` is handy in tests: it replays IMAP command strings like a well behaved client (it waits for each tagged response and for `+` continuations) and calls `callback` with everything the server sent, as a Buffer. [Custom Plugins](./custom-plugins.md#test-the-plugin) uses it.
 
-Modules under `lib/` other than the root are internals: they follow the source layout and can change between minor versions.
+ImapKit 6.0 removed the other deep imports of the old layout (`imapkit/lib/server`, `imapkit/lib/plugins/idle` and the rest). Load plugins by name in the `plugins` option and import everything else from the package root.
 
 ### In a browser
 
@@ -91,8 +92,8 @@ client.write('A1 LOGIN testuser testpass\r\n');
 | -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `start(port?, host?)`      | Starts accepting connections, resolves with the IMAP port. No port picks a free one, no host listens on all addresses. Also starts the TLS, SMTP and REST listeners of the `tls`, `smtp` and `rest` options.                                                                                                                                                                                                                                                                                            |
 | `stop()`                   | Closes the server, every session and the SMTP and REST listeners. Resolves when the server is closed.                                                                                                                                                                                                                                                                                                                                                                                                   |
-| `listen(...args)`          | Takes the arguments of `net.Server#listen()`. Starts only the IMAP listener.                                                                                                                                                                                                                                                                                                                                                                                                                            |
-| `close(callback?)`         | Closes the IMAP listener and destroys every connection, calls `callback` when done.                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| `listen(...args)`          | Deprecated since 6.0, use `start()`. Takes the arguments of `net.Server#listen()`. Starts only the IMAP listener.                                                                                                                                                                                                                                                                                                                                                                                       |
+| `close(callback?)`         | Deprecated since 6.0, use `stop()`. Closes the IMAP listener and destroys every connection, calls `callback` when done.                                                                                                                                                                                                                                                                                                                                                                                 |
 | `address()`                | `net.Server#address()` of the IMAP listener, `server.address().port` after `listen(0)`.                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | `startRest()`              | Starts only the REST API of the `rest` option, resolves with its port.                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | `startSmtp()`              | Starts only the SMTP listener of the `smtp` option, resolves with its port.                                                                                                                                                                                                                                                                                                                                                                                                                             |
