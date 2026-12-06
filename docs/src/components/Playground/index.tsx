@@ -4,7 +4,7 @@ import clsx from 'clsx';
 import Link from '@docusaurus/Link';
 import useBaseUrl from '@docusaurus/useBaseUrl';
 import { ALL_EXTENSIONS, CONFLICTS, GROUPS, PRESETS, RECOMMENDED, impliedBy, labelOf } from './catalog';
-import { COMMANDS, TerminalSession } from './session';
+import { ACCOUNTS, COMMANDS, TerminalSession } from './session';
 import type { ImapKitFactory, ImapServer } from './session';
 import { APPEND_COMMAND, STORAGE } from './storage';
 import StorageManager, { hasFiles, treeOrder, uploadFiles, useServerChanges } from './StorageManager';
@@ -86,6 +86,7 @@ function suggestionsFor(session: TerminalSession, loaded: Set<string>): Suggesti
             add('STARTTLS', 'Turn on encryption first');
         }
         add('LOGIN testuser testpass', 'Log in as the test user');
+        add('LOGIN alice alicepass', 'Log in to another account, it has mailboxes of its own');
         add('CAPABILITY', 'What does the server support?');
         if (loaded.has('AUTH-PLAIN')) {
             add('AUTHENTICATE PLAIN AHRlc3R1c2VyAHRlc3RwYXNz', 'SASL PLAIN with an initial response');
@@ -188,6 +189,8 @@ export default function Playground(): ReactNode {
     const [tab, setTab] = useState<'terminal' | 'storage'>('terminal');
     // the folder of the storage tab, where uploads go
     const [folder, setFolder] = useState('INBOX');
+    // the account the mail storage tab shows, it follows the terminal that logged in last
+    const [account, setAccount] = useState(ACCOUNTS[0].user);
     const [fileDrag, setFileDrag] = useState(false);
     const dragDepth = useRef(0);
     const [, setTick] = useState(0);
@@ -224,7 +227,13 @@ export default function Playground(): ReactNode {
             setSessions([]);
             let created: ImapServer;
             try {
-                created = factory({ plugins: next.extensions, storage: STORAGE });
+                created = factory({
+                    plugins: next.extensions,
+                    storage: STORAGE,
+                    users: Object.fromEntries(
+                        ACCOUNTS.map(({ user, password }) => [user, { password, xoauth2: { accessToken: user === 'testuser' ? 'testtoken' : user + 'token' } }])
+                    )
+                });
             } catch (err) {
                 setServer(null);
                 setServerError((err as Error).message);
@@ -234,6 +243,9 @@ export default function Playground(): ReactNode {
             // the session events keep the status bar of each pane up to date
             created.on('session', event => {
                 sessionsRef.current.find(session => session.server === created && session.number === event.session.session)?.update(event.session);
+                if (event.type === 'login' && event.session.store) {
+                    setAccount(event.session.store);
+                }
             });
             serverRef.current = created;
             setServer(created);
@@ -319,7 +331,7 @@ export default function Playground(): ReactNode {
         if (!server) {
             return;
         }
-        uploadFiles(server.control, files, target).then(setToast, (err: Error) => setToast(err.message));
+        uploadFiles(server.control.account(account), files, target).then(setToast, (err: Error) => setToast(err.message));
     };
 
     // .eml files dropped anywhere on the page go to the folder of the storage tab, a folder in the tree takes its own
@@ -447,7 +459,18 @@ export default function Playground(): ReactNode {
                     )}
                     {server && tab === 'storage' && (
                         <div id="pg-panel-storage" role="tabpanel" aria-labelledby="pg-tab-storage">
-                            <StorageManager server={server} folder={folder} onFolder={setFolder} onUpload={upload} notify={setToast} />
+                            <StorageManager
+                                server={server}
+                                account={account}
+                                onAccount={user => {
+                                    setAccount(user);
+                                    setFolder('INBOX');
+                                }}
+                                folder={folder}
+                                onFolder={setFolder}
+                                onUpload={upload}
+                                notify={setToast}
+                            />
                         </div>
                     )}
                     {/* the terminals stay mounted on the storage tab, the sessions keep running */}
@@ -494,14 +517,14 @@ export default function Playground(): ReactNode {
                     </div>
                 </div>
                 <aside className={styles.aside}>
-                    <HelpContent server={server} onOpen={openFolder} />
+                    <HelpContent server={server} account={account} onOpen={openFolder} />
                 </aside>
             </div>
 
             {panel === 'setup' && <SetupPanel config={config} onApply={apply} onClose={() => setPanel(null)} />}
             {panel === 'help' && (
                 <Drawer title="Help" onClose={() => setPanel(null)}>
-                    <HelpContent server={server} onOpen={openFolder} />
+                    <HelpContent server={server} account={account} onOpen={openFolder} />
                 </Drawer>
             )}
             {fileDrag && (
@@ -950,9 +973,9 @@ function SetupPanel(props: { config: Config; onApply: (config: Config) => void; 
 }
 
 /** The mailboxes of the running server, kept up to date */
-function MailboxSummary(props: { server: ImapServer; onOpen: (path: string) => void }): ReactNode {
+function MailboxSummary(props: { server: ImapServer; account: string; onOpen: (path: string) => void }): ReactNode {
     const changes = useServerChanges(props.server);
-    const mailboxes = useMemo(() => treeOrder(props.server.control.listMailboxes()), [props.server, changes]);
+    const mailboxes = useMemo(() => treeOrder(props.server.control.account(props.account).listMailboxes()), [props.server, props.account, changes]);
     return (
         <ul className={styles.mailboxes}>
             {mailboxes.map(mailbox => (
@@ -974,7 +997,7 @@ function MailboxSummary(props: { server: ImapServer; onOpen: (path: string) => v
     );
 }
 
-function HelpContent(props: { server: ImapServer | null; onOpen: (path: string) => void }): ReactNode {
+function HelpContent(props: { server: ImapServer | null; account: string; onOpen: (path: string) => void }): ReactNode {
     return (
         <div className={styles.help}>
             <section>
@@ -982,10 +1005,18 @@ function HelpContent(props: { server: ImapServer | null; onOpen: (path: string) 
                 <p>
                     <code>LOGIN testuser testpass</code>
                 </p>
+                <p>
+                    <code>LOGIN alice alicepass</code> logs in to a second account. Every user has a mailbox tree of its own, a change in one never reaches the
+                    other.
+                </p>
             </section>
             <section>
-                <h3>Mailboxes</h3>
-                {props.server ? <MailboxSummary server={props.server} onOpen={props.onOpen} /> : <p className={styles.muted}>Starting the server…</p>}
+                <h3>Mailboxes of {props.account}</h3>
+                {props.server ? (
+                    <MailboxSummary server={props.server} account={props.account} onOpen={props.onOpen} />
+                ) : (
+                    <p className={styles.muted}>Starting the server…</p>
+                )}
             </section>
             <section>
                 <h3>Keys</h3>

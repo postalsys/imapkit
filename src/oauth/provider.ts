@@ -859,7 +859,8 @@ class OAuthProvider {
             );
         }
         const action = form.get('action');
-        const user = form.get('user') || '';
+        // the consent page of a server with many users also has a field to type a name, which wins over the list
+        const user = (form.get('otherUser') || '').trim() || form.get('user') || '';
         if (action !== 'allow' && action !== 'deny' && action !== 'outcome') {
             return this.errorPage('Unknown action', 'The form sent action ' + JSON.stringify(action) + '.');
         }
@@ -1690,7 +1691,8 @@ class OAuthProvider {
             ]
         ];
         for (const [name, fn, method, path, summary, handler] of operations) {
-            control.register(name, fn, [{ method, path, summary, handler }]);
+            // the OAuth provider is one for the whole server, its routes have no account variant
+            control.register(name, fn, [{ method, path, summary, handler, scope: 'server' }]);
         }
     }
 }

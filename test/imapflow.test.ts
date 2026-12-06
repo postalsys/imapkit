@@ -700,7 +700,7 @@ describe('ImapFlow', () => {
             assert.strictEqual(created.path, 'Grüße/Ünter & Über');
             assert.strictEqual(created.created, true);
             // storage keeps the modified UTF-7 names
-            assert.ok(ctx.server.folderCache['Gr&APwA3w-e/&ANw-nter &- &ANw-ber']);
+            assert.ok(ctx.server.store.folderCache['Gr&APwA3w-e/&ANw-nter &- &ANw-ber']);
             const paths = (await client.list()).map(entry => entry.path);
             assert.ok(paths.includes('Grüße'), paths.join(', '));
             assert.ok(paths.includes('Grüße/Ünter & Über'), paths.join(', '));
@@ -991,7 +991,7 @@ describe('ImapFlow', () => {
         it('uses modified UTF-7 mailbox names without UTF8=ACCEPT', async () => {
             const client = await connect(ctx);
             assert.deepStrictEqual(await client.mailboxCreate('Grüße'), { path: 'Grüße', created: true });
-            assert.ok(ctx.server.folderCache['Gr&APwA3w-e']);
+            assert.ok(ctx.server.store.folderCache['Gr&APwA3w-e']);
             const paths = (await client.list()).map(entry => entry.path);
             assert.ok(paths.includes('Grüße'), paths.join(', '));
         });

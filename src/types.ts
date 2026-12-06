@@ -4,8 +4,10 @@ import type { IMAPServer, IMAPConnection } from './server.js';
 import type { ScriptRule } from './script.js';
 import type { OAuthOptions } from './oauth/provider.js';
 import type { ConsentPolicy } from './oauth/policy.js';
+import type { MailStore } from './mail-store.js';
 
 export type { IMAPServer, IMAPConnection };
+export type { MailStore } from './mail-store.js';
 
 /**
  * A value of the parsed command or of a response, as imap-handler parses and compiles it: an
@@ -68,6 +70,8 @@ export interface NotifyEvent {
     filter: ((connection: IMAPConnection) => boolean) | false | null | undefined;
     /** the session whose command caused the change, null for changes from outside (e.g. SMTP) */
     origin: IMAPConnection | null;
+    /** the mail store of the change, only its sessions get the notification */
+    store: MailStore;
     [key: string]: any;
 }
 
@@ -79,6 +83,8 @@ export interface MailboxChangeEvent {
     oldPath: string | null;
     mailbox: Mailbox | null;
     origin: IMAPConnection | null;
+    /** the user that owns the mail store of the change */
+    account: string;
     /** "create": every mailbox the change created, superior hierarchy levels first */
     created?: string[] | undefined;
 }
@@ -142,6 +148,8 @@ export type MessageRange = [number, Message][];
 export interface Mailbox {
     path: string;
     namespace: string;
+    /** the mail store of the mailbox (not enumerable, copies and snapshots leave it out) */
+    store: MailStore;
     uid: number;
     uidvalidity: number;
     uidnext: number;
@@ -153,7 +161,7 @@ export interface Mailbox {
     knownFlags?: string[] | undefined;
     folders?: Record<string, Mailbox> | undefined;
     separator?: string | undefined;
-    /** an accessor of `server.subscriptions`, see server.trackSubscription() */
+    /** an accessor of the subscriptions of its store (`store.subscriptions`), see server.trackSubscription() */
     subscribed?: boolean | undefined;
     [key: string]: any;
 }
@@ -211,7 +219,7 @@ export interface StorageNamespace extends StorageMailbox {
     type?: NamespaceType | undefined;
 }
 
-/** A namespace in `server.storage`, with every key set by the server */
+/** A namespace in `store.storage`, with every key set by the server */
 export interface Namespace {
     separator: string;
     type: NamespaceType;
@@ -219,7 +227,7 @@ export interface Namespace {
     [key: string]: any;
 }
 
-/** `server.storage`: the namespaces by prefix, and INBOX, which is a mailbox of its own */
+/** `store.storage`: the namespaces by prefix, and INBOX, which is a mailbox of its own */
 export type ServerStorage = { INBOX: Mailbox } & Record<string, Namespace>;
 
 /** Mailbox counters of `server.getStatus()` */
@@ -241,23 +249,50 @@ export interface UserData {
     xoauth2?:
         | {
               accessToken?: string | undefined;
-              /**
-               * @deprecated kept from hoodiecrow and ignored: access tokens never expire. Change the token with
-               * `control.updateUser()` to test a client against an expired one
-               */
-              sessionTimeout?: number | undefined;
           }
         | undefined;
+    /**
+     * the user whose mail store this user shares (a shared group, ACL decides what each member sees). Without it the
+     * user has a store of its own
+     */
+    store?: string | undefined;
+    /** the mailbox tree of the user's own store, instead of a copy of the `storage` option */
+    storage?: Record<string, StorageNamespace> | undefined;
+    /** the most sessions the user may have logged in at once, instead of the `maxConnections` option */
+    maxConnections?: number | undefined;
+    /** QUOTA limits of the user's store, instead of the `quota` option: `{ STORAGE, MESSAGE, MAILBOX }` */
+    quota?: Record<string, number | null> | undefined;
     [key: string]: any;
+}
+
+/** The `userTemplate` option: users generated for load tests, `{n}` in the patterns is the number of the user */
+export interface UserTemplate {
+    /** how many users */
+    count: number;
+    /** user name pattern, must have `{n}`, e.g. "user{n}" */
+    user: string;
+    /** password pattern, e.g. "pass{n}" */
+    password?: string | undefined;
+    /** XOAUTH2 access token pattern, e.g. "token{n}" */
+    accessToken?: string | undefined;
+    /** number of the first user, 1 if not set */
+    start?: number | undefined;
 }
 
 /** Options of `imapkit(options)` */
 export interface IMAPServerOptions {
-    /** the mailbox tree, keyed by namespace */
+    /** the mailbox tree, keyed by namespace. Every user gets a copy of it as its own store, see `users` */
     storage?: Record<string, StorageNamespace> | undefined;
     /** plugin names (`"IDLE"`, `"LITERAL+"`, ...) or plugin functions */
     plugins?: (string | Plugin)[] | string | Plugin | undefined;
+    /** the users, each with a mail store of its own unless `store` names another user. Default: testuser/testpass */
     users?: Record<string, UserData> | undefined;
+    /** users generated from patterns, added to `users` (a user of `users` wins over a generated one) */
+    userTemplate?: UserTemplate | undefined;
+    /** the most sessions a user may have logged in at once, a login over it gets NO [LIMIT]. No limit if not set */
+    maxConnections?: number | undefined;
+    /** "perAccount" gives the stores different UIDVALIDITY values, an offset from the user name; "same" by default */
+    uidvalidity?: 'perAccount' | 'same' | undefined;
     secureConnection?: boolean | undefined;
     /** starts a second IMAP listener for implicit TLS (IMAPS) with `server.start()`, its sessions share the storage
      * with the main listener. Without a host it listens on the host given to `start()` */
@@ -271,6 +306,8 @@ export interface IMAPServerOptions {
     oauth?: OAuthOptions | undefined;
     credentials?: { key: string | Buffer; cert: string | Buffer } | undefined;
     debug?: boolean | undefined;
+    /** with `debug`, writes only the traffic of sessions logged in as a matching user (name or `*`/`?` pattern) */
+    debugUser?: string | string[] | undefined;
     systemFlags?: string[] | undefined;
     /** largest literal accepted after login, in octets */
     maxLiteralSize?: number | undefined;

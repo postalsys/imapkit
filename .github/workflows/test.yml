@@ -49,8 +49,8 @@ jobs:
         strategy:
             fail-fast: false
             matrix:
-                # package.json promises Node >=20
-                node: ['20', '22', '24']
+                # package.json promises Node >=22
+                node: ['22', '24']
         steps:
             - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
             - name: Use Node.js ${{ matrix.node }}
@@ -67,6 +67,13 @@ jobs:
             - name: Run tests with coverage
               if: ${{ matrix.node == '24' }}
               run: npm run test:coverage
+            # 1,000 accounts, 2,000 sessions and SMTP inflow: prints time, memory and command counters. It fails on
+            # failed commands and when it is over the time or heap budget in test/bench/accounts.ts
+            - name: Benchmark many accounts
+              if: ${{ matrix.node == '24' }}
+              run: npm run bench
+              env:
+                  BENCH_BUDGET: '1'
 
     # The package is also used from Bun and Deno: the same tests run under their latest releases
     bun:

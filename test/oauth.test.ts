@@ -488,3 +488,40 @@ describe('OAuth options', () => {
         assert.ok(!redirectMatches('https://app.example.com/cb', 'not a url'));
     });
 });
+
+describe('OAuth consent page with many users', () => {
+    const ctx = setupOAuth(() => ({ userTemplate: { count: 300, user: 'user{n}@example.com', password: 'pass{n}' } }));
+
+    it('lists a few accounts, suggests the rest while typing, and takes a typed name', async () => {
+        const { verifier, challenge } = pkce();
+        const res = await authorize(ctx.issuer, request('imapkit', challenge, { login_hint: 'user250@example.com' }));
+        const html = await res.text();
+        // the login_hint user first and checked, 25 radio buttons in all, no required radio
+        assert.strictEqual((html.match(/type="radio" name="user"/g) || []).length, 25);
+        assert.match(html, /value="user250@example\.com" checked>/);
+        assert.doesNotMatch(html, / required>/);
+        assert.match(html, /<datalist id="all-users"><option value="user1@example\.com">/);
+        const datalist = /<datalist id="all-users">(.*?)<\/datalist>/.exec(html)![1];
+        assert.strictEqual((datalist.match(/<option value=/g) || []).length, 300);
+        assert.match(html, /300 users, the first 24 are listed/);
+        const id = /name="request" value="([^"]+)"/.exec(html)![1];
+        // a typed name wins over the checked radio
+        const decision = await postForm(ctx.issuer + '/authorize/decision', {
+            request: id,
+            action: 'allow',
+            user: 'user250@example.com',
+            otherUser: ' user299@example.com '
+        });
+        const query = redirectParams(decision);
+        const answer = await token(ctx.issuer, {
+            grant_type: 'authorization_code',
+            code: query.get('code')!,
+            redirect_uri: REDIRECT,
+            client_id: 'imapkit',
+            code_verifier: verifier
+        });
+        assert.strictEqual((await verifyJwt(ctx.issuer, answer.body.id_token)).sub, 'user299@example.com');
+        const index = await (await fetch(ctx.issuer + '/')).text();
+        assert.match(index, /and 275 more/);
+    });
+});

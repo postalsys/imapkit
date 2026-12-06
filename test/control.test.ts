@@ -109,6 +109,7 @@ describe('control API inspection', () => {
         assert.deepStrictEqual(Object.assign({}, list[0], { session: 0, remoteAddress: null }), {
             session: 0,
             user: 'testuser',
+            store: 'testuser',
             state: 'Selected',
             mailbox: 'INBOX',
             readOnly: true,
@@ -436,7 +437,9 @@ describe('control API snapshot', () => {
 });
 
 describe('control API reset', () => {
-    const ctx = setupServer(() => ({ storage: storage() }));
+    // messages without an internaldate get the time the storage is loaded, a fixed clock keeps reset() from giving them
+    // another second
+    const ctx = setupServer(() => ({ storage: storage(), now: new Date('2026-06-01T12:00:00Z') }));
     const open = useSessions(ctx);
 
     it('restores the storage and users and disconnects every session', async () => {
@@ -479,7 +482,7 @@ describe('storage option copy', () => {
         const storage = makeStorage();
         const before = makeStorage();
         const server = imapkit({ storage });
-        const messages = server.storage.INBOX.messages;
+        const messages = server.store.storage.INBOX.messages;
         assert.strictEqual(messages[0]?.raw, 'Subject: buffer\r\n\r\n\xe4\r\n');
         assert.strictEqual(messages[2]?.raw, 'Subject: bare\r\n\r\nC\r\n');
         assert.notStrictEqual(messages[0]?.internaldate, date);
@@ -510,11 +513,11 @@ describe('control API users and sessions', () => {
         throwsCode(() => ctx.server.control.addUser('third', { password: 5 as unknown as string }), 'INVALID');
         throwsCode(() => ctx.server.control.updateUser('missing', { password: 'x' }), 'NONEXISTENT');
         assert.deepStrictEqual(ctx.server.control.listUsers(), [
-            { name: 'other', xoauth2: true },
-            { name: 'testuser', xoauth2: true }
+            { name: 'other', xoauth2: true, store: 'other' },
+            { name: 'testuser', xoauth2: true, store: 'testuser' }
         ]);
         ctx.server.control.updateUser('other', { password: 'changed', xoauth2: null as unknown as undefined });
-        assert.deepStrictEqual(ctx.server.control.listUsers()[0], { name: 'other', xoauth2: false });
+        assert.deepStrictEqual(ctx.server.control.listUsers()[0], { name: 'other', xoauth2: false, store: 'other' });
         assert.ok(!JSON.stringify(ctx.server.control.listUsers()).includes('changed'));
 
         const session = await new Promise<Session>(resolve => openSession(ctx.port, resolve));

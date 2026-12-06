@@ -113,6 +113,30 @@ describe('imapkit command', { skip: !built && 'run npm run build first' }, () =>
         }
     });
 
+    it('generates users and reads a users file', async () => {
+        const port = await freePort();
+        const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'imapkit-users-'));
+        const file = path.join(dir, 'users.csv');
+        fs.writeFileSync(file, 'user,password\nalice,secret\n');
+        const child = spawn(
+            process.execPath,
+            [bin, '-p', String(port), '--users=50', '--user-pattern=load{n}:pw{n}', '--users-file=' + file, '--max-connections=1', '--uidvalidity=per-account'],
+            { stdio: ['ignore', 'pipe', 'inherit'] }
+        );
+        try {
+            await listening(child, /51 users in 51 accounts/);
+            const transcript = await commands(port, ['A1 LOGIN load50 pw50', 'A2 STATUS INBOX (UIDVALIDITY)', 'A3 LOGOUT']);
+            assert.match(transcript, /^A1 OK/m);
+            const other = await commands(port, ['A1 LOGIN alice secret', 'A2 STATUS INBOX (UIDVALIDITY)', 'A3 LOGOUT']);
+            assert.match(other, /^A1 OK/m);
+            const uidvalidity = (output: string) => (output.match(/UIDVALIDITY (\d+)/) as RegExpMatchArray)[1];
+            assert.notStrictEqual(uidvalidity(transcript), uidvalidity(other));
+        } finally {
+            child.kill();
+            fs.rmSync(dir, { recursive: true, force: true });
+        }
+    });
+
     it('loads script rules with --script', async () => {
         const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'imapkit-script-'));
         const file = path.join(dir, 'script.json');
@@ -397,7 +421,7 @@ describe('imapkit command', { skip: !built && 'run npm run build first' }, () =>
         try {
             await listening(child, /REST API listening on 127\.0\.0\.1:\d+/);
             const res = await fetch('http://127.0.0.1:' + restPort + '/v1/users', { headers: { Authorization: 'Bearer sekret' } });
-            assert.deepStrictEqual(await res.json(), [{ name: 'testuser', xoauth2: true }]);
+            assert.deepStrictEqual(await res.json(), [{ name: 'testuser', xoauth2: true, store: 'testuser' }]);
         } finally {
             child.kill();
         }

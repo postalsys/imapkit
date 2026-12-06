@@ -15,6 +15,8 @@ export interface MemorySocket {
 export interface SessionInfo {
     session: number;
     user: string | null;
+    /** the owner of the mailbox tree the session logged in to */
+    store?: string | null;
     state: string;
     mailbox: string | null;
     readOnly: boolean;
@@ -57,7 +59,15 @@ export interface Control {
     renameMailbox(path: string, newPath: string): MailboxInfo;
     deleteMailbox(path: string): void;
     reset(): void;
+    /** the control API of the mailboxes of one user, every user has a mailbox tree of its own */
+    account(user: string): Control;
 }
+
+/** The users of the playground server, each with a mailbox tree of its own (a copy of the sample storage) */
+export const ACCOUNTS = [
+    { user: 'testuser', password: 'testpass' },
+    { user: 'alice', password: 'alicepass' }
+];
 
 export interface ImapServer {
     connect(options?: { secure?: boolean }): MemorySocket;
@@ -69,7 +79,7 @@ export interface ImapServer {
     control: Control;
 }
 
-export type ImapKitFactory = (options: { plugins: string[]; storage?: unknown }) => ImapServer;
+export type ImapKitFactory = (options: { plugins: string[]; storage?: unknown; users?: Record<string, unknown> }) => ImapServer;
 
 // RFC 3501 commands and the extension commands, for Tab completion
 export const COMMANDS = [

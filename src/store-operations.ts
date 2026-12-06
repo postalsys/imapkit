@@ -11,11 +11,9 @@ import { seededRandom } from './random.js';
 import { MAX_NUMBER } from './numbers.js';
 import type { IMAPConnection, IMAPServer, Mailbox, Message } from './types.js';
 
-/**
- * the deprecated XOAUTH2 session timeout of the default user, and of a user the control API adds without one. It is
- * stored and listed but never used, access tokens do not expire
- */
-const DEFAULT_SESSION_TIMEOUT = 3600 * 1000;
+/** the error for a user with the `xoauth2.sessionTimeout` of ImapKit 5 and hoodiecrow, which never had an effect */
+const REMOVED_SESSION_TIMEOUT =
+    'xoauth2.sessionTimeout was removed in ImapKit 6.0: access tokens do not expire, change the token with control.updateUser() instead';
 
 /** An error of a failed store operation or control API call, `code` is a RFC 5530 response code or INVALID */
 class ImapKitError extends Error {
@@ -251,10 +249,10 @@ function changeFlags(server: IMAPServer, mailbox: Mailbox, messages: Message[], 
  * @throws {Error} with a RFC 5530 `code` (ALREADYEXISTS, CANNOT ...)
  */
 function createMailbox(server: IMAPServer, path: string): Mailbox {
-    const existing = new Set(Object.keys(server.folderCache));
+    const existing = new Set(Object.keys(server.store.folderCache));
     const mailbox = server.createMailbox(path);
     // the superior levels that did not exist are new mailboxes as well, plugins set them up like the target (ACL)
-    const created = Object.keys(server.folderCache)
+    const created = Object.keys(server.store.folderCache)
         .filter(name => !existing.has(name))
         .sort((a, b) => a.length - b.length);
     server.mailboxChanged('create', mailbox.path, { created });
@@ -290,7 +288,7 @@ function deleteMailbox(server: IMAPServer, path: string): void {
  */
 function byeSelected(server: IMAPServer, mailbox: Mailbox, text: string, description: string): void {
     const origin = server.activeConnection;
-    server.connections.forEach(connection => {
+    mailbox.store.sessions.forEach(connection => {
         if (connection !== origin && connection.selectedMailbox === mailbox) {
             connection.bye(text, description);
         }
@@ -393,7 +391,7 @@ function resetUidValidity(
     }
     let uidvalidity = options.uidvalidity;
     if (uidvalidity === undefined) {
-        uidvalidity = Math.max(mailbox.uidvalidity, server.uidvalidityCounter) + 1;
+        uidvalidity = Math.max(mailbox.uidvalidity, server.store.uidvalidityCounter) + 1;
     } else if (!Number.isSafeInteger(uidvalidity) || uidvalidity <= mailbox.uidvalidity || uidvalidity > 0xffffffff) {
         // nz-number of RFC 3501 section 9, a 32-bit value
         throw storeError('UIDVALIDITY must be an integer above ' + mailbox.uidvalidity + ' and below 2^32', 'INVALID');
@@ -432,7 +430,7 @@ function resetUidValidity(
         messages.sort((a, b) => a.uid - b.uid);
     }
     mailbox.uidvalidity = uidvalidity;
-    server.uidvalidityCounter = Math.max(server.uidvalidityCounter, uidvalidity);
+    server.store.uidvalidityCounter = Math.max(server.store.uidvalidityCounter, uidvalidity);
 
     return {
         uidvalidity,
@@ -475,7 +473,7 @@ function unsubscribeMailbox(server: IMAPServer, path: string): boolean {
     if (path.toUpperCase() === 'INBOX') {
         path = 'INBOX';
     }
-    if (!server.subscriptions.delete(path)) {
+    if (!server.store.subscriptions.delete(path)) {
         return false;
     }
     server.mailboxChanged('unsubscribe', path);
@@ -483,7 +481,7 @@ function unsubscribeMailbox(server: IMAPServer, path: string): boolean {
 }
 
 export {
-    DEFAULT_SESSION_TIMEOUT,
+    REMOVED_SESSION_TIMEOUT,
     ImapKitError,
     storeError,
     expungeMessages,

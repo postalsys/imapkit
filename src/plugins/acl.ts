@@ -38,8 +38,8 @@ type AclCommandHandler = (connection: IMAPConnection, parsed: ParsedCommand, dat
 
 /**
  * @help Adds ACL [RFC4314] capability with RIGHTS=texk
- * @help The owner (server option "aclOwner", default "testuser")
- * @help has all rights on every mailbox. Other users get rights
+ * @help The user that owns a mail store has all rights on its
+ * @help mailboxes. Other users of the store get rights
  * @help from the "acl" property of a mailbox in storage, e.g.
  * @help {"otheruser": "lr", "anyone": "l"}, or from SETACL. With
  * @help LIST-EXTENDED, LIST-MYRIGHTS [RFC8440] is supported as well
@@ -179,9 +179,14 @@ export default function aclPlugin(server: IMAPServer) {
     // RFC 4314 section 5.1.1: the rights not defined in RFC 2086, MUST include "t", "e", "x" and "k"
     server.registerCapability('RIGHTS=texk');
 
-    const owner = typeof server.options.aclOwner === 'string' ? server.options.aclOwner : 'testuser';
+    if (server.options.aclOwner !== undefined) {
+        throw new Error('The aclOwner option was removed in ImapKit 6.0: the owner of a mail store is its user, put other users on it with users[name].store');
+    }
+    // the user that owns the mail store in scope (the store of the session or of the control API call) has every
+    // right, the other users of a shared group get the rights of the ACLs
+    const owner = () => server.store.user;
 
-    const isOwner = (connection: IMAPConnection) => connection.username === owner;
+    const isOwner = (connection: IMAPConnection) => !!connection.store && connection.username === connection.store.user;
 
     /**
      * Returns the ACL of a mailbox as a Map of identifier to a Set of rights. The ACL from the
@@ -219,7 +224,7 @@ export default function aclPlugin(server: IMAPServer) {
      */
     const getRights = (connection: IMAPConnection, mailbox: Mailbox, acl?: Acl): Rights => {
         const username = connection.username;
-        if (username === owner) {
+        if (username === mailbox.store.user) {
             return ALL_RIGHTS;
         }
         acl = acl || getAcl(mailbox);
@@ -401,7 +406,7 @@ export default function aclPlugin(server: IMAPServer) {
     // RFC 4314 section 2: an implementation MAY force rights to always be granted to an identifier
     const refuseOwnerIdentifier = (connection: IMAPConnection, parsed: ParsedCommand, data: string) => {
         const identifier = parsed.attributes![1].value;
-        if (identifier !== owner && identifier !== '-' + owner) {
+        if (identifier !== owner() && identifier !== '-' + owner()) {
             return false;
         }
         connection.sendStatus(parsed, data, 'NO', 'Rights of the mailbox owner can not be changed', 'CANNOT');
@@ -484,7 +489,7 @@ export default function aclPlugin(server: IMAPServer) {
             if (!checkAclCommand(connection, parsed, data, mailbox, hasAdmin)) {
                 return;
             }
-            const attributes = [owner, formatRights(ALL_RIGHTS)];
+            const attributes = [owner(), formatRights(ALL_RIGHTS)];
             getAcl(mailbox).forEach((rights, identifier) => {
                 attributes.push(identifier, formatRights(rights));
             });
@@ -504,7 +509,7 @@ export default function aclPlugin(server: IMAPServer) {
             // the identifier is sent back in the same form as the client used
             const identifier: string = parsed.attributes![1].value;
             let attributes: string[];
-            if (identifier === owner) {
+            if (identifier === owner()) {
                 // the owner always has every right, nothing is optional
                 attributes = [identifier, formatRights(ALL_RIGHTS)];
             } else {
@@ -814,8 +819,8 @@ export default function aclPlugin(server: IMAPServer) {
     wrappers.SETQUOTA = (prevHandler: CommandHandler, connection: IMAPConnection, parsed: ParsedCommand, data: string, callback: Callback) => {
         const args = parsed.attributes || [];
         if (args.length === 2 && Array.isArray(args[1])) {
-            const isAdmin = Object.keys(server.folderCache).every(path => {
-                const mailbox = server.folderCache[path];
+            const isAdmin = Object.keys(server.store.folderCache).every(path => {
+                const mailbox = server.store.folderCache[path];
                 return !server.isPersonal(mailbox) || getRights(connection, mailbox).has('a');
             });
             if (!isAdmin) {
@@ -991,7 +996,7 @@ export default function aclPlugin(server: IMAPServer) {
             // A new mailbox inherits the ACL of its parent (RFC 4314 section 4, CREATE SHOULD)
             (event.created || []).forEach((path: string) => {
                 const parent = getParent(path);
-                const mailbox = server.folderCache[path];
+                const mailbox = server.store.folderCache[path];
                 if (parent && mailbox && parent !== mailbox) {
                     const acl: Acl = new Map();
                     getAcl(parent).forEach((rights, identifier) => acl.set(identifier, new Set(rights)));

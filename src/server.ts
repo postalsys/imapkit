@@ -15,8 +15,11 @@ import { hasSequenceSetKey } from './commands/handlers/search.js';
 import { isSequenceSet } from './numbers.js';
 import { restoreNilAtoms, isAtom } from './arguments.js';
 import { refuseMissingTarget } from './commands/append.js';
-import { DEFAULT_SESSION_TIMEOUT, storeError, expungeMessages, notifyFlagChanges } from './store-operations.js';
+import { REMOVED_SESSION_TIMEOUT, storeError, expungeMessages, notifyFlagChanges } from './store-operations.js';
 import { Control, checkUserOAuth } from './control.js';
+import { MailStore, storeSettingError } from './mail-store.js';
+import { Stats } from './stats.js';
+import { expandUserTemplate, uidvalidityOffset, userPattern } from './users.js';
 import { resolveQuirks } from './quirks.js';
 import { validateStorage } from './storage-schema.js';
 import { createRestServer } from './rest.js';
@@ -75,6 +78,7 @@ import type {
     ServerStorage,
     StatusHandler,
     StorageMailbox,
+    StorageNamespace,
     StorageMessage,
     StoreHandler,
     SubscriptionStandIn,
@@ -135,6 +139,8 @@ interface CommandStart {
     tag: string;
     command: string;
     state: ConnectionState;
+    /** performance.now() when the command started, for the latency in server.stats */
+    at: number;
 }
 
 /**
@@ -232,15 +238,23 @@ class IMAPServer extends Stream {
     declare literalPlus: boolean;
     declare nonSyncLiteralLimit: number;
     declare parserOptions: ParserOptions;
-    /** the personal namespace that an empty LIST reference stands for, set by indexFolders() */
-    declare referenceNamespace: string | false;
     declare activeConnection: IMAPConnection | null;
     declare users: Record<string, UserData>;
     declare systemFlags: string[];
-    declare storage: ServerStorage;
-    declare uidvalidityCounter: number;
-    declare subscriptions: Set<string>;
-    declare folderCache: Record<string, Mailbox>;
+    /** the mail stores built so far, by the user that owns them, see getStore() */
+    declare stores: Map<string, MailStore>;
+    /** counters of the whole server, see src/stats.ts and control.stats() */
+    declare stats: Stats;
+    /** the debugUser option compiled, see IMAPConnection#isDebugging() */
+    declare debugUserPattern: RegExp | null;
+    /** the store that withStore() put in scope, see the `store` getter */
+    declare storeScope: MailStore | null;
+    /** `(server, store)` functions that run when a store is built, before its mailboxes are indexed */
+    declare mailStoreHandlers: ((server: IMAPServer, store: MailStore) => void)[];
+    /** the owner every user is on, if there is only one store, see soleOwner() */
+    declare _soleOwner: string | false | undefined;
+    /** the store of the sole owner, once it is built */
+    declare _soleStore: MailStore | null;
     /** scripted faults, see src/script.ts */
     declare script: ServerScript;
     /** connections accepted so far, the number of a connection is `connection.sessionNumber` */
@@ -335,9 +349,12 @@ class IMAPServer extends Stream {
             // items that take a [section] and <partial>, the imap-handler default
             allowSection: ['BODY', 'BODY.PEEK']
         };
-        this.referenceNamespace = false;
         // the session whose command is running, see IMAPServer#notify
         this.activeConnection = null;
+        this.storeScope = null;
+        this.mailStoreHandlers = [];
+        this.stats = new Stats();
+        this.debugUserPattern = this.options.debugUser ? userPattern(([] as string[]).concat(this.options.debugUser)) : null;
         this.sessionCounter = 0;
         // rules that make the server misbehave on purpose, from the script option or server.script.add(), and the rules
         // of the quirk presets after them
@@ -359,12 +376,8 @@ class IMAPServer extends Stream {
         loadPlugins(this, this.options.plugins, quirks.removePlugins);
 
         if (this.options.storage) {
-            // a typo in a fixture fails here with the path of the problem
-            validateStorage(this.options.storage);
-            // the copy that control.reset() restores, with message sources as binary strings, which every later
-            // copy shares, instead of the Buffers of the caller next to the strings made from them
-            this.options.storage = copyStorage(this.options.storage);
-            Object.values(this.options.storage).forEach(prepareSources);
+            // the copy that control.reset() restores
+            this.options.storage = prepareStorage(this.options.storage);
         }
         this.systemFlags = ([] as string[]).concat(this.options.systemFlags || ['\\Answered', '\\Flagged', '\\Draft', '\\Deleted', '\\Seen']);
         this.loadStorage();
@@ -379,23 +392,35 @@ class IMAPServer extends Stream {
      * user names like "__proto__" or "toString" are plain keys
      */
     loadUsers(): void {
+        const generated = this.options.userTemplate ? expandUserTemplate(this.options.userTemplate) : null;
         this.users = Object.assign(
             Object.create(null),
+            generated,
             this.options.users
                 ? structuredClone(this.options.users)
-                : {
-                      testuser: {
-                          password: 'testpass',
-                          xoauth2: {
-                              accessToken: 'testtoken',
-                              sessionTimeout: DEFAULT_SESSION_TIMEOUT
-                          }
-                      }
-                  }
+                : generated
+                  ? {}
+                  : {
+                        testuser: {
+                            password: 'testpass',
+                            xoauth2: {
+                                accessToken: 'testtoken'
+                            }
+                        }
+                    }
         );
-        // a typo in an OAuth consent policy fails here
-        for (const name of Object.keys(this.users)) {
+        checkLimit(this.options.maxConnections, 'maxConnections');
+        if (this.options.uidvalidity !== undefined && this.options.uidvalidity !== 'perAccount' && this.options.uidvalidity !== 'same') {
+            throw new Error('uidvalidity must be "perAccount" or "same", got ' + JSON.stringify(this.options.uidvalidity));
+        }
+        // a typo in an OAuth consent policy or a store setting fails here. Generated users have nothing to check
+        for (const name of Object.keys(this.options.users || {})) {
             const user = this.users[name];
+            checkUserStore(this.users, name);
+            checkLimit(user.maxConnections, 'users[' + JSON.stringify(name) + '].maxConnections');
+            if (user && user.xoauth2 && typeof user.xoauth2 === 'object' && 'sessionTimeout' in user.xoauth2) {
+                throw new Error('users[' + JSON.stringify(name) + ']: ' + REMOVED_SESSION_TIMEOUT);
+            }
             if (user && user.oauth !== undefined) {
                 user.oauth = checkUserOAuth(user.oauth, 'users[' + JSON.stringify(name) + '].oauth');
             }
@@ -407,22 +432,174 @@ class IMAPServer extends Stream {
      * on every message and mailbox
      */
     loadStorage(): void {
-        // indexFolders() below turns the storage option into namespaces and mailboxes in place
-        this.storage = (
-            this.options.storage
-                ? copyStorage(this.options.storage)
-                : {
-                      INBOX: {},
-                      '': {}
-                  }
-        ) as ServerStorage;
-        this.referenceNamespace = false;
-        this.uidvalidityCounter = 0; // highest UIDVALIDITY in use, new mailboxes get a higher one
-        // subscribed mailbox names (RFC 3501 section 6.3.6). Names, not mailboxes: a subscription outlives
-        // DELETE and stays with the old name on RENAME (RFC 9051 section 6.3.6), see trackSubscription
-        this.subscriptions = new Set();
-        this.folderCache = Object.create(null);
-        this.indexFolders(true);
+        this.stores = new Map();
+        this.usersChanged();
+        // a server where every user is on one store builds it right away, so that a broken storage option fails
+        // in the constructor. With several stores each one is built when its account is first used
+        const owner = this.soleOwner();
+        if (owner !== false) {
+            this.getStore(owner);
+        }
+    }
+
+    /**
+     * Tells the server that users were added, removed or moved to another store
+     */
+    usersChanged(): void {
+        this._soleOwner = undefined;
+        this._soleStore = null;
+    }
+
+    /**
+     * Returns the user that owns the store of a user: the user itself, or the owner its `store` setting names
+     *
+     * @param {String} user User name
+     * @return {String|false} owner, false for an unknown user
+     */
+    storeOwner(user: string): string | false {
+        const data = this.getUser(user);
+        if (!data) {
+            return false;
+        }
+        return typeof data.store === 'string' ? data.store : user;
+    }
+
+    /**
+     * Lists the users that are on the store of another user
+     *
+     * @param {String} owner User
+     * @return {Array} names of the members, without the owner
+     */
+    storeMembers(owner: string): string[] {
+        return Object.keys(this.users).filter(name => name !== owner && this.users[name].store === owner);
+    }
+
+    /**
+     * Returns the owner of the only store, when every user is on the same store. Then the server works like a
+     * single account server: the store is in scope everywhere, also before login and in the control API
+     *
+     * @return {String|false} owner, false when there are several stores or no users
+     */
+    soleOwner(): string | false {
+        if (this._soleOwner === undefined) {
+            const owners = new Set<string>();
+            for (const name of Object.keys(this.users)) {
+                owners.add(this.storeOwner(name) || name);
+                if (owners.size > 1) {
+                    break;
+                }
+            }
+            this._soleOwner = owners.size === 1 ? [...owners][0] : false;
+        }
+        return this._soleOwner;
+    }
+
+    /**
+     * Returns the store of a user, built from `users[owner].storage` or the `storage` option on first use
+     *
+     * @param {String} user User name, a member of a shared group gets the store of its owner
+     * @return {MailStore} store
+     * @throws {ImapKitError} NONEXISTENT for an unknown user
+     */
+    getStore(user: string): MailStore {
+        const owner = this.storeOwner(user);
+        if (owner === false) {
+            throw storeError('User ' + JSON.stringify(user) + ' does not exist', 'NONEXISTENT');
+        }
+        return this.stores.get(owner) || this.buildStore(owner);
+    }
+
+    /**
+     * Builds the store of a user from a deep copy of its storage. Message and mailbox handlers of plugins run on
+     * every message and mailbox
+     *
+     * @param {String} owner User that owns the store
+     * @return {MailStore} store
+     */
+    buildStore(owner: string): MailStore {
+        const user = this.getUser(owner);
+        const template = (user && user.storage) || this.options.storage;
+        // indexFolders() turns the storage into namespaces and mailboxes in place
+        const storage = (template ? copyStorage(template) : { INBOX: {}, '': {} }) as ServerStorage;
+        if (this.options.uidvalidity === 'perAccount') {
+            offsetUidvalidity(storage, uidvalidityOffset(owner));
+        }
+        const store = new MailStore(owner, storage);
+        this.stores.set(owner, store);
+        try {
+            this.withStore(store, () => {
+                this.mailStoreHandlers.forEach(handler => handler(this, store));
+                this.indexFolders(true);
+            });
+        } catch (err) {
+            this.stores.delete(owner);
+            throw err;
+        }
+        this.emit('storeCreated', store);
+        return store;
+    }
+
+    /**
+     * The store in scope: the one withStore() set, else the store of the session whose command runs, else the only
+     * store of a server where every user is on one store
+     *
+     * @throws {Error} when no store is in scope
+     */
+    get store(): MailStore {
+        const store = this.storeScope || (this.activeConnection && this.activeConnection.store) || this.soleStore();
+        if (!store) {
+            // INVALID: the REST API answers 400, the routes of an account are under /v1/accounts/{user}
+            throw storeError(
+                'No mail store in scope: the server has several accounts, use server.getStore(user), server.withStore(store, fn), server.control.account(user) or the /v1/accounts/{user} routes of the REST API',
+                'INVALID'
+            );
+        }
+        return store;
+    }
+
+    /**
+     * Returns the only store, when every user is on the same store
+     *
+     * @return {MailStore|null} store
+     */
+    soleStore(): MailStore | null {
+        if (!this._soleStore) {
+            const owner = this.soleOwner();
+            this._soleStore = owner === false ? null : this.getStore(owner);
+        }
+        return this._soleStore;
+    }
+
+    /**
+     * Runs a function with a store in scope, the store that `server.store` and the mailbox methods of the server use
+     *
+     * @param {MailStore} store Store
+     * @param {Function} fn Function
+     * @return {*} the result of fn
+     */
+    withStore<T>(store: MailStore, fn: () => T): T {
+        const previous = this.storeScope;
+        this.storeScope = store;
+        try {
+            return fn();
+        } finally {
+            this.storeScope = previous;
+        }
+    }
+
+    /**
+     * Returns the data a plugin keeps for the store in scope, made by `init` on first use
+     *
+     * @param {String} key Plugin name
+     * @param {Function} init Makes the data of a new store
+     * @return {*} the data
+     */
+    storeState<T>(key: string, init: () => T): T {
+        const state = this.store.state;
+        if (!(key in state)) {
+            state[key] = init();
+        }
+        return state[key] as T;
     }
 
     /**
@@ -553,6 +730,9 @@ class IMAPServer extends Stream {
 
     /**
      * Starts accepting connections, takes the arguments of `net.Server#listen()`
+     *
+     * @deprecated since 6.0, use `start()`, which also starts the TLS, SMTP, REST and OAuth listeners of the options
+     *   and resolves with the port. `listen()` keeps working until a later major release
      */
     listen(port?: number, listeningListener?: () => void): void;
     listen(port: number, hostname: string, listeningListener?: () => void): void;
@@ -561,6 +741,13 @@ class IMAPServer extends Stream {
         (this.server.listen as (...listenArgs: unknown[]) => unknown).apply(this.server, args);
     }
 
+    /**
+     * Closes the IMAP listener and every connection
+     *
+     * @deprecated since 6.0, use `stop()`, which also closes the other listeners and resolves when everything is
+     *   closed. `close()` keeps working until a later major release
+     * @param {Function} [callback] Called once the listeners are closed
+     */
     close(callback?: (err?: Error) => void): void {
         this.closeListeners(true);
         this.closeImapListeners(callback);
@@ -729,9 +916,9 @@ class IMAPServer extends Stream {
      */
     getMailbox(path: string): Mailbox | undefined {
         if (path.toUpperCase() === 'INBOX') {
-            return this.folderCache.INBOX;
+            return this.store.folderCache.INBOX;
         }
-        return this.folderCache[path];
+        return this.store.folderCache[path];
     }
 
     /**
@@ -749,15 +936,22 @@ class IMAPServer extends Stream {
         filter?: ((connection: IMAPConnection) => boolean) | false | null
     ): void {
         command.notification = true;
+        const store = (mailbox && typeof mailbox === 'object' && mailbox.store) || this.store;
         const event: NotifyEvent = {
             command: command,
             mailbox: mailbox,
             ignoreConnection: ignoreConnection,
             filter: filter,
             // the session whose command caused the change, null for changes from outside (e.g. SMTP)
-            origin: this.activeConnection
+            origin: this.activeConnection,
+            store
         };
+        // plugins (NOTIFY) see every notification first, then the sessions of the store get it
         this.emit('notify', event);
+        // a Set keeps iterating correctly when a session leaves it on the way
+        for (const connection of store.sessions) {
+            connection.onNotify(event);
+        }
     }
 
     /**
@@ -775,7 +969,10 @@ class IMAPServer extends Stream {
         path: string,
         details?: { oldPath?: string | undefined; mailbox?: Mailbox | undefined; created?: string[] | undefined }
     ): void {
-        const event: MailboxChangeEvent = Object.assign({ type, path, oldPath: null, mailbox: null }, details, { origin: this.activeConnection });
+        const event: MailboxChangeEvent = Object.assign({ type, path, oldPath: null, mailbox: null }, details, {
+            origin: this.activeConnection,
+            account: this.store.user
+        });
         this.emit('mailbox', event);
     }
 
@@ -827,7 +1024,7 @@ class IMAPServer extends Stream {
         let recent = 0;
         // \Recent sets of the sessions that have this mailbox selected
         const recentSets: Set<Message>[] = [];
-        this.connections.forEach(connection => {
+        mailbox.store.sessions.forEach(connection => {
             if (connection.selectedMailbox === mailbox && connection.recent) {
                 recentSets.push(connection.recent);
             }
@@ -927,6 +1124,7 @@ class IMAPServer extends Stream {
      * @return {Object} the created mailbox
      */
     createMailbox(path: string, defaultMailbox?: StorageMailbox | null): Mailbox {
+        const store = this.store;
         if (!path) {
             throw storeError('Invalid mailbox name', 'CANNOT');
         }
@@ -939,7 +1137,7 @@ class IMAPServer extends Stream {
         const { namespace, storage } = this.getPersonalNamespace(path);
         path = this.stripSeparator(path, storage.separator);
 
-        if (this.folderCache[path] && this.folderCache[path].flags.indexOf('\\Noselect') < 0) {
+        if (store.folderCache[path] && store.folderCache[path].flags.indexOf('\\Noselect') < 0) {
             throw storeError('Mailbox already exists', 'ALREADYEXISTS');
         }
 
@@ -973,7 +1171,7 @@ class IMAPServer extends Stream {
             if (!folder || useDefault || (isTarget && folder.flags.indexOf('\\Noselect') >= 0)) {
                 const children = folder && folder.folders;
                 // a recreated mailbox must never reuse an earlier UIDVALIDITY value
-                const created: StorageMailbox = useDefault ? defaultMailbox : { uidvalidity: ++this.uidvalidityCounter };
+                const created: StorageMailbox = useDefault ? defaultMailbox : { uidvalidity: ++store.uidvalidityCounter };
                 if (children) {
                     created.folders = Object.assign({}, children, created.folders);
                 }
@@ -982,7 +1180,7 @@ class IMAPServer extends Stream {
                 this.processMailbox(curPath, created, namespace);
                 parent.folders = parent.folders || {};
                 parent.folders[folderName] = created;
-                this.folderCache[curPath] = created;
+                store.folderCache[curPath] = created;
                 folder = created;
             }
 
@@ -990,14 +1188,14 @@ class IMAPServer extends Stream {
                 // Remove \HasNoChildren and add \\HasChildren from parent. A \Noselect parent stays \Noselect,
                 // it already is the hierarchy level the new mailbox needs
                 this.setChildrenFlags(parent as Mailbox, true);
-            } else if (folder.namespace === this.referenceNamespace && this.inboxHoldsNamespace()) {
-                this.setChildrenFlags(this.storage.INBOX, true);
+            } else if (folder.namespace === store.referenceNamespace && this.inboxHoldsNamespace()) {
+                this.setChildrenFlags(store.storage.INBOX, true);
             }
 
             parent = folder;
         });
 
-        return this.folderCache[path];
+        return store.folderCache[path];
     }
 
     /**
@@ -1007,13 +1205,14 @@ class IMAPServer extends Stream {
      * @param {boolean} keepContents If true do not delete messages
      */
     deleteMailbox(path: string, keepContents?: boolean): void {
+        const store = this.store;
         // Ensure case insensitive INBOX
         if (path.toUpperCase() === 'INBOX') {
             throw storeError('INBOX can not be modified', 'CANNOT');
         }
 
         const { namespace, storage } = this.getPersonalNamespace(path);
-        const mailbox = this.folderCache[this.stripSeparator(path, storage.separator)];
+        const mailbox = store.folderCache[this.stripSeparator(path, storage.separator)];
 
         if (!mailbox) {
             throw storeError('Mailbox does not exist', 'NONEXISTENT');
@@ -1031,8 +1230,8 @@ class IMAPServer extends Stream {
         // A child of INBOX lives in INBOX's own folders, unless the personal namespace is "INBOX." itself, where its
         // mailboxes are the namespace's
         const inboxParent = parentKey.toUpperCase() === 'INBOX';
-        const holdsNamespace = namespace === this.referenceNamespace && this.inboxHoldsNamespace();
-        const parent: Namespace | Mailbox = ((!inboxParent || !holdsNamespace) && this.folderCache[parentKey]) || storage;
+        const holdsNamespace = namespace === store.referenceNamespace && this.inboxHoldsNamespace();
+        const parent: Namespace | Mailbox = ((!inboxParent || !holdsNamespace) && store.folderCache[parentKey]) || storage;
 
         if (mailbox.folders && Object.keys(mailbox.folders).length && !keepContents) {
             // Sessions that have the mailbox selected keep the old object, a new SELECT finds the
@@ -1045,11 +1244,11 @@ class IMAPServer extends Stream {
             this.trackSubscription(folder);
             this.processMailbox(mailbox.path, folder, mailbox.namespace);
             (parent.folders as Record<string, Mailbox>)[folderName] = folder;
-            this.folderCache[mailbox.path] = folder;
+            store.folderCache[mailbox.path] = folder;
             return;
         }
 
-        delete this.folderCache[mailbox.path];
+        delete store.folderCache[mailbox.path];
         delete (parent.folders as Record<string, Mailbox>)[folderName];
 
         if (parent !== storage) {
@@ -1058,8 +1257,8 @@ class IMAPServer extends Stream {
             } else {
                 this.setChildrenFlags(parent as Mailbox, Object.keys(parent.folders || {}).length > 0);
             }
-        } else if (namespace === this.referenceNamespace && this.inboxHoldsNamespace()) {
-            this.setChildrenFlags(this.storage.INBOX, Object.keys(storage.folders || {}).length > 0);
+        } else if (namespace === store.referenceNamespace && this.inboxHoldsNamespace()) {
+            this.setChildrenFlags(store.storage.INBOX, Object.keys(storage.folders || {}).length > 0);
         }
     }
 
@@ -1071,23 +1270,24 @@ class IMAPServer extends Stream {
      * @throws {Error} CANNOT for a namespace prefix or a name in no namespace, NOPERM outside personal namespaces
      */
     getPersonalNamespace(path: string): { namespace: string; storage: Namespace } {
+        const store = this.store;
         let namespace = '';
-        Object.keys(this.storage).forEach(key => {
+        Object.keys(store.storage).forEach(key => {
             if (key === 'INBOX') {
                 return;
             }
-            const prefix = key.length ? key.substr(0, key.length - this.storage[key].separator.length) : key;
+            const prefix = key.length ? key.substr(0, key.length - store.storage[key].separator.length) : key;
             if (key.length && (path === prefix || path.substr(0, key.length) === key)) {
                 if (path === prefix) {
                     throw storeError('Used mailbox name is a namespace value', 'CANNOT');
                 }
                 namespace = key;
-            } else if (!namespace && !key && this.storage[key].type === 'personal') {
+            } else if (!namespace && !key && store.storage[key].type === 'personal') {
                 namespace = key;
             }
         });
 
-        const storage = this.storage[namespace];
+        const storage = store.storage[namespace];
         if (!storage) {
             throw storeError('Unknown namespace', 'CANNOT');
         }
@@ -1115,11 +1315,11 @@ class IMAPServer extends Stream {
      * @return {Boolean} true if the reference namespace is INBOX followed by the separator
      */
     inboxHoldsNamespace(): boolean {
-        const reference = this.referenceNamespace;
+        const reference = this.store.referenceNamespace;
         if (reference === false) {
             return false;
         }
-        const namespace = this.storage[reference];
+        const namespace = this.store.storage[reference];
         return !!namespace && reference.substr(0, reference.length - namespace.separator.length).toUpperCase() === 'INBOX';
     }
 
@@ -1131,6 +1331,7 @@ class IMAPServer extends Stream {
      *   messages from the initial storage, as message handlers must not run twice for a message
      */
     indexFolders(processMessages?: boolean): void {
+        const store = this.store;
         const folders: Record<string, Mailbox> = Object.create(null);
 
         const walkTree = (path: string, separator: string, branch: Record<string, StorageMailbox>, namespace: string) => {
@@ -1151,54 +1352,54 @@ class IMAPServer extends Stream {
         };
 
         // Ensure INBOX namespace always exists, processMailbox() below makes it a mailbox
-        if (!this.storage.INBOX) {
-            this.storage.INBOX = {} as Mailbox;
+        if (!store.storage.INBOX) {
+            store.storage.INBOX = {} as Mailbox;
         }
 
-        Object.keys(this.storage).forEach(key => {
+        Object.keys(store.storage).forEach(key => {
             if (key !== 'INBOX') {
-                this.storage[key].folders = this.storage[key].folders || {};
+                store.storage[key].folders = store.storage[key].folders || {};
                 // "INBOX." uses "." as the separator, but "#news" does not use "s"
-                this.storage[key].separator = this.storage[key].separator || (/[^a-z0-9]$/i.test(key) ? key.substr(-1) : '/');
-                this.storage[key].type = this.storage[key].type || 'personal';
+                store.storage[key].separator = store.storage[key].separator || (/[^a-z0-9]$/i.test(key) ? key.substr(-1) : '/');
+                store.storage[key].type = store.storage[key].type || 'personal';
 
-                if (this.storage[key].type === 'personal' && this.referenceNamespace === false) {
-                    this.referenceNamespace = key;
+                if (store.storage[key].type === 'personal' && store.referenceNamespace === false) {
+                    store.referenceNamespace = key;
                 }
 
-                walkTree(key, this.storage[key].separator, this.storage[key].folders, key);
+                walkTree(key, store.storage[key].separator, store.storage[key].folders, key);
             }
         });
 
-        if (!this.referenceNamespace) {
+        if (!store.referenceNamespace) {
             // the keys are set below
-            this.storage[''] = this.storage[''] || ({} as Namespace);
-            this.storage[''].folders = this.storage[''].folders || {};
-            this.storage[''].separator = this.storage[''].separator || '/';
-            this.storage[''].type = 'personal';
-            this.referenceNamespace = '';
+            store.storage[''] = store.storage[''] || ({} as Namespace);
+            store.storage[''].folders = store.storage[''].folders || {};
+            store.storage[''].separator = store.storage[''].separator || '/';
+            store.storage[''].type = 'personal';
+            store.referenceNamespace = '';
         }
 
         // referenceNamespace is set by now
-        if (!this.storage.INBOX.separator) {
-            this.storage.INBOX.separator = this.storage[this.referenceNamespace].separator;
+        if (!store.storage.INBOX.separator) {
+            store.storage.INBOX.separator = store.storage[store.referenceNamespace].separator;
         }
 
         // INBOX is its own namespace, but its subfolders belong to the personal namespace
-        folders.INBOX = this.storage.INBOX;
-        this.processMailbox('INBOX', this.storage.INBOX, 'INBOX');
+        folders.INBOX = store.storage.INBOX;
+        this.processMailbox('INBOX', store.storage.INBOX, 'INBOX');
         if (processMessages) {
-            this.processMessages(this.storage.INBOX);
+            this.processMessages(store.storage.INBOX);
         }
-        if (this.storage.INBOX.folders && Object.keys(this.storage.INBOX.folders).length) {
-            walkTree('INBOX', this.storage.INBOX.separator as string, this.storage.INBOX.folders, this.referenceNamespace);
+        if (store.storage.INBOX.folders && Object.keys(store.storage.INBOX.folders).length) {
+            walkTree('INBOX', store.storage.INBOX.separator as string, store.storage.INBOX.folders, store.referenceNamespace);
         }
 
         if (this.inboxHoldsNamespace()) {
-            this.setChildrenFlags(this.storage.INBOX, Object.keys(this.storage[this.referenceNamespace].folders || {}).length > 0);
+            this.setChildrenFlags(store.storage.INBOX, Object.keys(store.storage[store.referenceNamespace].folders || {}).length > 0);
         }
 
-        this.folderCache = folders;
+        store.folderCache = folders;
     }
 
     /**
@@ -1242,11 +1443,13 @@ class IMAPServer extends Stream {
      */
     processMailbox(path: string, mailbox: StorageMailbox, namespace: string): asserts mailbox is Mailbox {
         mailbox.path = path;
+        // the store the mailbox belongs to, not enumerable so that copies and snapshots leave it out
+        Object.defineProperty(mailbox, 'store', { value: this.store, enumerable: false, configurable: true, writable: true });
 
         mailbox.namespace = namespace;
         mailbox.uid = mailbox.uid || 1;
         mailbox.uidvalidity = mailbox.uidvalidity || 1;
-        this.uidvalidityCounter = Math.max(this.uidvalidityCounter, mailbox.uidvalidity);
+        this.store.uidvalidityCounter = Math.max(this.store.uidvalidityCounter, mailbox.uidvalidity);
         // mailbox attributes are case-insensitive (RFC 3501 section 9, note 1), storage may spell them in any case,
         // the checks and responses use the RFC spelling
         mailbox.flags = ([] as string[]).concat(mailbox.flags || []).map(flag => MAILBOX_ATTRIBUTES.get(String(flag).toLowerCase()) || flag);
@@ -1281,7 +1484,7 @@ class IMAPServer extends Stream {
 
     /**
      * Makes `mailbox.subscribed` read and change the subscription of the mailbox name in
-     * `server.subscriptions`, so that the subscription stays with the name when the mailbox is deleted
+     * `store.subscriptions` of its store, so that the subscription stays with the name when the mailbox is deleted
      * or renamed (RFC 3501 section 6.3.6, RFC 9051 section 6.3.6). A `subscribed` value the mailbox
      * already has (from storage) is moved over to the subscription list.
      *
@@ -1295,15 +1498,17 @@ class IMAPServer extends Stream {
             return;
         }
         const value = descriptor ? !!descriptor.value : defaultValue;
+        // the subscriptions of the store the mailbox belongs to, not of the store in scope when it is read
+        const subscriptions = this.store.subscriptions;
         Object.defineProperty(mailbox, 'subscribed', {
             enumerable: true,
             configurable: true,
-            get: () => this.subscriptions.has(mailbox.path),
+            get: () => subscriptions.has(mailbox.path),
             set: (subscribed: boolean) => {
                 if (subscribed) {
-                    this.subscriptions.add(mailbox.path);
+                    subscriptions.add(mailbox.path);
                 } else {
-                    this.subscriptions.delete(mailbox.path);
+                    subscriptions.delete(mailbox.path);
                 }
             }
         });
@@ -1495,7 +1700,7 @@ class IMAPServer extends Stream {
         this.processMessage(message, mailbox);
 
         // a session that has the mailbox selected read-write sees the new message as \Recent
-        for (const connection of this.connections) {
+        for (const connection of mailbox.store.sessions) {
             if (connection.selectedMailbox === mailbox && !connection.readOnly && connection.recent) {
                 connection.recent.add(message);
                 delete message.recent;
@@ -1551,7 +1756,7 @@ class IMAPServer extends Stream {
      */
     getNamespace(path: string): string | false {
         let namespace: string | false = false;
-        Object.keys(this.storage).forEach(key => {
+        Object.keys(this.store.storage).forEach(key => {
             if (key !== 'INBOX' && path.substr(0, key.length) === key && (namespace === false || key.length > namespace.length)) {
                 namespace = key;
             }
@@ -1604,7 +1809,7 @@ class IMAPServer extends Stream {
      */
     isPersonal(path: string | { namespace: string | false }): boolean {
         const key = this.getMailboxNamespace(path);
-        return key === 'INBOX' || (key !== false && !!this.storage[key] && this.storage[key].type === 'personal');
+        return key === 'INBOX' || (key !== false && !!this.store.storage[key] && this.store.storage[key].type === 'personal');
     }
 
     /**
@@ -1615,8 +1820,8 @@ class IMAPServer extends Stream {
      */
     getSeparator(path: string | { namespace: string | false }): string {
         const key = this.getMailboxNamespace(path);
-        const namespace = key === false ? undefined : this.storage[key];
-        return (namespace && namespace.separator) || this.storage.INBOX.separator || '/';
+        const namespace = key === false ? undefined : this.store.storage[key];
+        return (namespace && namespace.separator) || this.store.storage.INBOX.separator || '/';
     }
 
     /**
@@ -1637,7 +1842,7 @@ class IMAPServer extends Stream {
         if (parent.toUpperCase() === 'INBOX') {
             return 'INBOX';
         }
-        return this.storage[parent + separator] ? false : parent;
+        return this.store.storage[parent + separator] ? false : parent;
     }
 
     /**
@@ -1650,7 +1855,7 @@ class IMAPServer extends Stream {
     getDescendants(path: string): Mailbox[];
     getDescendants<T extends ListedMailbox>(path: string, folders: Record<string, T> | null | undefined): T[];
     getDescendants(path: string, folders?: Record<string, ListedMailbox> | null): ListedMailbox[] {
-        const source = folders || this.folderCache;
+        const source = folders || this.store.folderCache;
         const prefix = path + this.getSeparator(path);
         return Object.keys(source)
             .filter(key => key.substr(0, prefix.length) === prefix)
@@ -1666,8 +1871,8 @@ class IMAPServer extends Stream {
      */
     hasDescendant(path: string, predicate: (mailbox: Mailbox) => unknown): boolean {
         const prefix = path + this.getSeparator(path);
-        for (const key of Object.keys(this.folderCache)) {
-            if (key.substr(0, prefix.length) === prefix && predicate(this.folderCache[key])) {
+        for (const key of Object.keys(this.store.folderCache)) {
+            if (key.substr(0, prefix.length) === prefix && predicate(this.store.folderCache[key])) {
                 return true;
             }
         }
@@ -1734,7 +1939,7 @@ class IMAPServer extends Stream {
         exportName?: ((name: string) => string) | null,
         folders?: Record<string, ListedMailbox> | null
     ): ListedMailbox[] {
-        const source = folders || this.folderCache;
+        const source = folders || this.store.folderCache;
         const toName = exportName || ((name: string) => name);
 
         // RFC 3501 section 6.3.8 (RFC 9051 section 6.3.9): "An empty ("" string) reference name argument
@@ -1764,17 +1969,17 @@ class IMAPServer extends Stream {
         // of every namespace that is matched, null for a hidden one
         const fixedPrefix = lookup.replace(/[*%].*$/, '');
         const queries = new Map<string, RegExp | null>();
-        Object.keys(this.storage).forEach(key => {
+        Object.keys(this.store.storage).forEach(key => {
             const name = toName(key);
-            const visible = key === this.referenceNamespace || fixedPrefix.substr(0, name.length) === name;
-            queries.set(key, visible ? toRegExp(this.storage[key].separator) : null);
+            const visible = key === this.store.referenceNamespace || fixedPrefix.substr(0, name.length) === name;
+            queries.set(key, visible ? toRegExp(this.store.storage[key].separator) : null);
         });
 
         const result: ListedMailbox[] = [];
 
         // "The special name INBOX is included in the output from LIST, if [...] the uppercase string "INBOX"
         // matches the interpreted reference and mailbox name arguments", INBOX is case-insensitive
-        if (source.INBOX && toRegExp((this.storage.INBOX && this.storage.INBOX.separator) || '/', 'i').test('INBOX')) {
+        if (source.INBOX && toRegExp((this.store.storage.INBOX && this.store.storage.INBOX.separator) || '/', 'i').test('INBOX')) {
             result.push(source.INBOX);
         }
 
@@ -1806,7 +2011,7 @@ class IMAPServer extends Stream {
         const add = (path: string, subscribed: boolean) => {
             tree[path] = tree[path] || this.getMailbox(path) || { path, namespace: this.getNamespace(path), flags: ['\\Noselect'], subscribed };
         };
-        const names = [...this.subscriptions].filter(path => path === 'INBOX' || this.getNamespace(path) !== false);
+        const names = [...this.store.subscriptions].filter(path => path === 'INBOX' || this.getNamespace(path) !== false);
         names.forEach(path => add(path, true));
         names.forEach(path => {
             // superior levels of the name within its namespace
@@ -1892,8 +2097,12 @@ class IMAPConnection {
     declare socket: net.Socket | null;
     declare options: IMAPServerOptions;
     declare state: ConnectionState;
-    /** the authenticated user, set by LOGIN and the AUTHENTICATE plugins */
+    /** the authenticated user, set by LOGIN and the AUTHENTICATE plugins through authenticated() */
     declare username: string | false | undefined;
+    /** the mail store of the authenticated user, null before login */
+    declare store: MailStore | null;
+    /** true when the user of the session matches the debugUser option, see isDebugging() */
+    declare _debugging: boolean | undefined;
     declare selectedMailbox: Mailbox | false | undefined;
     declare readOnly: boolean | undefined;
     /** messages that are \Recent in this session, while a mailbox is selected */
@@ -1923,7 +2132,6 @@ class IMAPConnection {
     declare _commandQueue: QueuedCommand[];
     declare _processing: boolean;
     declare _runningCommand: QueuedCommand | null | undefined;
-    declare _notificationCallback: (event: NotifyEvent) => void;
     declare _closing: boolean | undefined;
     declare _readCount: number | undefined;
     declare _unsafeCompletedRead: number | undefined;
@@ -1983,7 +2191,8 @@ class IMAPConnection {
         this._commandQueue = [];
         this._processing = false;
 
-        if (this.options.debug && typeof this.socket.pipe === 'function') {
+        // with debugUser, input is written in onData once the session logged in as a matching user
+        if (this.options.debug && !this.options.debugUser && typeof this.socket.pipe === 'function') {
             this.socket.pipe(process.stdout);
         }
 
@@ -1992,10 +2201,10 @@ class IMAPConnection {
         this.socket.on('error', this.onError.bind(this));
 
         this.directNotifications = false;
-        this._notificationCallback = this.onNotify.bind(this);
         this.notificationQueue = [];
-        this.server.on('notify', this._notificationCallback);
+        this.store = null;
         this.server.connections.add(this);
+        this.server.stats.connections++;
         this.emitSession('open');
 
         this.scriptOutput('greeting', '* OK ImapKit ready for rumble\r\n', {});
@@ -2131,6 +2340,10 @@ class IMAPConnection {
      * @param {Buffer} data The octets
      */
     trace(direction: 'in' | 'out', data: Buffer): void {
+        this.server.stats.bytes[direction] += data.length;
+        if (this.store) {
+            this.store.stats.bytes[direction] += data.length;
+        }
         if (this.server.listenerCount('trace')) {
             this.server.emit('trace', { session: this.sessionNumber, direction, data });
         }
@@ -2391,6 +2604,78 @@ class IMAPConnection {
         this.everSelected = false;
         this.directNotifications = false;
         this.server.resetHandlers.forEach(handler => handler(this));
+        this.leaveStore();
+    }
+
+    /**
+     * Logs the session in as a user (LOGIN and the AUTHENTICATE mechanisms) whose credentials were checked: the
+     * session moves to the Authenticated state and to the mail store of the user, whose notifications it gets from
+     * now on. A user that has as many sessions as its connection limit (`users[name].maxConnections`, else the
+     * `maxConnections` option) is refused with NO [LIMIT] (RFC 5530 section 3), the session stays Not Authenticated
+     *
+     * @param {String} user User name
+     * @param {Object} parsed Login command, for the NO response
+     * @param {String} data Raw command
+     * @param {String} description Description of a NO response for output handlers
+     * @return {Boolean} false if the login was refused, the NO is sent already
+     */
+    authenticated(user: string, parsed: ParsedCommand, data: string, description: string): boolean {
+        const store = this.server.getStore(user);
+        const account = this.server.getUser(user);
+        const limit = (account && account.maxConnections) || this.server.options.maxConnections;
+        if (limit) {
+            let count = 0;
+            for (const session of store.sessions) {
+                if (session.username === user && session.isOpen()) {
+                    count++;
+                }
+            }
+            if (count >= limit) {
+                this.sendStatus(parsed, data, 'NO', 'Too many simultaneous connections for this user', 'LIMIT', description);
+                return false;
+            }
+        }
+        this.state = 'Authenticated';
+        this.username = user;
+        this.store = store;
+        store.sessions.add(this);
+        this.server.stats.logins++;
+        store.stats.logins++;
+        // the debugUser option is checked once per login, not for every line of traffic
+        this._debugging = !!this.server.debugUserPattern && this.server.debugUserPattern.test(user);
+        return true;
+    }
+
+    /**
+     * Runs a function with the store of the session in scope, for the entry points of a session (input, the command
+     * queue): the server's mailbox methods then work on the store of the session
+     *
+     * @param {Function} fn Function
+     * @return {*} the result of fn
+     */
+    inStore<T>(fn: () => T): T {
+        return this.store ? this.server.withStore(this.store, fn) : fn();
+    }
+
+    /**
+     * Tells if the traffic of the session goes to the console: with the `debug` option, and with `debugUser` only once
+     * the session logged in as a user that matches it (a name or a pattern with `*` and `?`)
+     *
+     * @return {Boolean} true to write the traffic
+     */
+    isDebugging(): boolean {
+        return !!this.options.debug && (!this.server.debugUserPattern || !!this._debugging);
+    }
+
+    /**
+     * Leaves the store of the session, on logout and UNAUTHENTICATE
+     */
+    leaveStore(): void {
+        this._debugging = false;
+        if (this.store) {
+            this.store.sessions.delete(this);
+            this.store = null;
+        }
     }
 
     /**
@@ -2424,7 +2709,7 @@ class IMAPConnection {
             clearTimeout(this._quietTimer);
             this._quietTimer = null;
         }
-        this.server.removeListener('notify', this._notificationCallback);
+        this.leaveStore();
         if (this.server.connections.delete(this)) {
             this.emitSession('close');
         }
@@ -2458,6 +2743,11 @@ class IMAPConnection {
     }
 
     onData(chunk: Buffer): void {
+        // input is handled with the store of the session in scope, also when a transport layer passes it on later
+        if (this.store && this.server.storeScope !== this.store) {
+            this.inStore(() => this.onData(chunk));
+            return;
+        }
         let match;
         let str;
 
@@ -2467,6 +2757,9 @@ class IMAPConnection {
 
         if (chunk && chunk.length) {
             this.trace('in', chunk);
+            if (this.server.debugUserPattern && this.isDebugging()) {
+                console.log('RECV: %s', chunk.toString('binary').replace(/\r?\n$/, ''));
+            }
         }
 
         // everything in one read arrived before anything this read causes to be sent
@@ -3213,6 +3506,10 @@ class IMAPConnection {
 
         if (this._commandStart && parsed && response.tag === this._commandStart.tag && parsed.tag === response.tag) {
             this.commandCompleted(String(response.command || '').toUpperCase());
+        } else if (response.tag !== '*' && response.tag !== '+' && ['OK', 'NO', 'BAD'].includes(String(response.command || '').toUpperCase())) {
+            // a tagged response to a command that never ran (a parse error, a refused state or pipelining), counted
+            // without a latency
+            this.countCommand(String(response.command).toUpperCase(), null);
         }
 
         // No need to display this response to user
@@ -3323,7 +3620,7 @@ class IMAPConnection {
             }
             compiled = response.tag + ' NO [SERVERBUG] Failed to compile response';
         }
-        if (this.options.debug) {
+        if (this.isDebugging()) {
             console.log('SEND: %s', compiled);
         }
         return compiled + '\r\n';
@@ -3688,6 +3985,7 @@ class IMAPConnection {
         const start = this._commandStart as CommandStart;
         this._commandStart = null;
         const server = this.server;
+        this.countCommand(status, performance.now() - start.at);
         if (!server.listenerCount('command') && !server.listenerCount('session')) {
             return;
         }
@@ -3696,6 +3994,19 @@ class IMAPConnection {
         const authenticated = (state: ConnectionState) => state === 'Authenticated' || state === 'Selected';
         if (authenticated(start.state) !== authenticated(this.state) && this.state !== 'Logout') {
             this.emitSession(authenticated(this.state) ? 'login' : 'logout');
+        }
+    }
+
+    /**
+     * Counts a command in the stats of the server and of the store of the session
+     *
+     * @param {String} status OK, NO or BAD
+     * @param {Number|null} ms Milliseconds the command took, null for a command that never ran
+     */
+    countCommand(status: string, ms: number | null): void {
+        this.server.stats.command(status, ms);
+        if (this.store) {
+            this.store.stats.command(status, ms);
         }
     }
 
@@ -3720,6 +4031,7 @@ class IMAPConnection {
         return {
             session: this.sessionNumber,
             user: this.username || null,
+            store: this.store ? this.store.user : null,
             state: this.state,
             mailbox: this.selectedMailbox ? this.selectedMailbox.path : null,
             readOnly: !!this.selectedMailbox && !!this.readOnly,
@@ -3767,6 +4079,11 @@ class IMAPConnection {
     }
 
     processQueue(force?: boolean): void {
+        // commands run with the store of the session in scope, also when the queue resumes on a later turn
+        if (this.store && this.server.storeScope !== this.store) {
+            this.inStore(() => this.processQueue(force));
+            return;
+        }
         if (!force && this._processing) {
             return;
         }
@@ -3783,7 +4100,7 @@ class IMAPConnection {
         this._runningCommand = element;
         const options = this.server.getCommandOptions(command);
         // the session events of the command are worked out when its tagged response goes out, see commandCompleted
-        this._commandStart = { tag: element.parsed.tag, command, state: this.state };
+        this._commandStart = { tag: element.parsed.tag, command, state: this.state, at: performance.now() };
         let done = false;
         const next = () => {
             if (done) {
@@ -4049,6 +4366,83 @@ function binarySource(raw: unknown): string {
     const source = typeof raw === 'string' ? raw : raw ? String(raw) : '';
     // characters outside Latin-1 can only come from a unicode string, so encode it as UTF-8
     return /[\u0100-\uffff]/.test(source) ? Buffer.from(source, 'utf-8').toString('binary') : source;
+}
+
+/**
+ * Adds an offset to the UIDVALIDITY of every mailbox of a storage copy (`uidvalidity: 'perAccount'`), within the
+ * 32-bit range of RFC 3501 (nz-number)
+ *
+ * @param {Object} storage Storage copy, changed in place
+ * @param {Number} offset Offset
+ */
+function offsetUidvalidity(storage: Record<string, StorageMailbox>, offset: number): void {
+    const walk = (mailbox: StorageMailbox) => {
+        mailbox.uidvalidity = (((mailbox.uidvalidity || 1) + offset - 1) % 0xfffffffe) + 1;
+        Object.values(mailbox.folders || {}).forEach(walk);
+    };
+    Object.keys(storage).forEach(key => {
+        if (key === 'INBOX') {
+            walk(storage.INBOX);
+        } else {
+            Object.values(storage[key].folders || {}).forEach(walk);
+        }
+    });
+}
+
+/**
+ * Checks a connection limit setting
+ *
+ * @param {*} value The setting, undefined for no limit
+ * @param {String} what Name of the setting for the error message
+ */
+function checkLimit(value: unknown, what: string): void {
+    if (value !== undefined && (!Number.isSafeInteger(value) || (value as number) < 1)) {
+        throw new Error(what + ' must be a positive whole number, got ' + JSON.stringify(value));
+    }
+}
+
+/**
+ * Checks the `store` and `storage` settings of a user and prepares its storage like the `storage` option
+ *
+ * @param {Object} users Users by name
+ * @param {String} name User to check
+ * @throws {Error} for a store that names an unknown user or a member of another group, or a broken storage
+ */
+function checkUserStore(users: Record<string, UserData>, name: string): void {
+    const user = users[name];
+    if (!user || typeof user !== 'object') {
+        throw new Error('users[' + JSON.stringify(name) + '] must be an object');
+    }
+    const what = 'users[' + JSON.stringify(name) + ']';
+    const problem = storeSettingError(users, name, user.store, user.storage !== undefined);
+    if (problem) {
+        throw new Error(what + ': ' + problem);
+    }
+    if (user.store === name) {
+        delete user.store;
+    }
+    if (user.storage !== undefined) {
+        try {
+            user.storage = prepareStorage(user.storage);
+        } catch (err) {
+            throw new Error(what + '.storage: ' + (err as Error).message, { cause: err });
+        }
+    }
+}
+
+/**
+ * Checks a storage option and copies it, with message sources as binary strings that every later copy shares,
+ * instead of the Buffers of the caller next to the strings made from them
+ *
+ * @param {Object} storage Storage option
+ * @return {Object} the copy
+ */
+function prepareStorage(storage: Record<string, StorageNamespace>): Record<string, StorageNamespace> {
+    // a typo in a fixture fails here with the path of the problem
+    validateStorage(storage);
+    const copy = copyStorage(storage);
+    Object.values(copy).forEach(prepareSources);
+    return copy;
 }
 
 /**

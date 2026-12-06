@@ -16,7 +16,6 @@ ImapKit implements IMAP4rev1, IMAP4rev2 and more than 50 extensions, but not eve
 | LIST reference       | A reference without a trailing hierarchy delimiter is concatenated with the mailbox name as it is: `LIST "Work" "Sub"` looks for `WorkSub`, not `Work/Sub`. [RFC 2683 section 3.4.9](https://www.rfc-editor.org/rfc/rfc2683#section-3.4.9) recommends inserting the delimiter, ImapKit concatenates the two as [RFC 9051 section 6.3.9](https://www.rfc-editor.org/rfc/rfc9051#section-6.3.9) describes, like Dovecot does. |
 | Search charsets      | Only `US-ASCII` and `UTF-8` are supported. Other charsets in SEARCH, SORT and THREAD get `NO [BADCHARSET (US-ASCII UTF-8)]`.                                                                                                                                                                                                                                                                                                |
 | Case folding         | SEARCH matches strings case-insensitively in the ASCII range only. SORT advertises no `I18NLEVEL`.                                                                                                                                                                                                                                                                                                                          |
-| Single user          | All users share the same mailbox tree. The ACL plugin limits what users other than the owner can do, but there are no per-user mailboxes.                                                                                                                                                                                                                                                                                   |
 
 ## Extensions
 
@@ -36,12 +35,11 @@ ImapKit implements IMAP4rev1, IMAP4rev2 and more than 50 extensions, but not eve
 
 ## Server
 
-| Area             | Limitation                                                                                                                                                                                  |
-| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Plugins          | Plugins are chosen when the server is built. They can not be loaded or unloaded while it runs.                                                                                              |
-| Timeouts         | There is no inactivity timeout, sessions stay open until the client or the test closes them. Use a [script rule](../faults/scripted-faults.md) to simulate an autologout.                   |
-| `sessionTimeout` | The `xoauth2.sessionTimeout` value of a user is deprecated, it is kept but has no effect: access tokens never expire. Replace the token with `control.updateUser()` to test an expired one. |
-| Command lines    | Up to 1 MiB, a longer line is answered with BAD.                                                                                                                                            |
-| Literals         | Up to 64 MiB after login (the `maxLiteralSize` option changes it) and 64 KiB before login.                                                                                                  |
+| Area          | Limitation                                                                                                                                                                |
+| ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Plugins       | Plugins are chosen when the server is built. They can not be loaded or unloaded while it runs.                                                                            |
+| Timeouts      | There is no inactivity timeout, sessions stay open until the client or the test closes them. Use a [script rule](../faults/scripted-faults.md) to simulate an autologout. |
+| Command lines | Up to 1 MiB, a longer line is answered with BAD.                                                                                                                          |
+| Literals      | Up to 64 MiB after login (the `maxLiteralSize` option changes it) and 64 KiB before login.                                                                                |
 
 For differences between ImapKit and Dovecot that are not ImapKit bugs, see [Comparing with Dovecot](../contributing/comparing-with-dovecot.md).

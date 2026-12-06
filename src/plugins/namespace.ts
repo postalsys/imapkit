@@ -19,8 +19,8 @@ export default function namespacePlugin(server: IMAPServer) {
                 shared: []
             };
 
-            Object.keys(server.storage).forEach(key => {
-                const ns = server.storage[key];
+            Object.keys(server.store.storage).forEach(key => {
+                const ns = server.store.storage[key];
                 // INBOX is a mailbox, not a namespace
                 if (key === 'INBOX' || !ns) {
                     return;

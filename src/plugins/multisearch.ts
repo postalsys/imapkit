@@ -92,7 +92,7 @@ export default function multisearchPlugin(server: IMAPServer) {
 
     // every mailbox, INBOX first
     const allMailboxes = () => {
-        const list = Object.keys(server.folderCache).map(path => server.folderCache[path]);
+        const list = Object.keys(server.store.folderCache).map(path => server.store.folderCache[path]);
         return list.sort((a, b) => (a.path === 'INBOX' ? -1 : b.path === 'INBOX' ? 1 : 0));
     };
 

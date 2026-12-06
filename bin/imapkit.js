@@ -6,6 +6,8 @@ import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import imapkit from '../dist/esm/index.js';
 import { loadMaildir } from '../dist/esm/maildir.js';
+import { loadUsersFile } from '../dist/esm/users-file.js';
+import { parseUserPattern } from '../dist/esm/users.js';
 import { corpusSettings, corpusSummary, prepareCorpus, runCorpusCommand } from './corpus.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -38,6 +40,12 @@ const { values: argv, positionals } = parseArgs({
         'oauth-issuer': { type: 'string' },
         quirk: { type: 'string', multiple: true },
         'script-seed': { type: 'string' },
+        users: { type: 'string' },
+        'user-pattern': { type: 'string' },
+        'users-file': { type: 'string' },
+        'max-connections': { type: 'string' },
+        uidvalidity: { type: 'string' },
+        'debug-user': { type: 'string', multiple: true },
         // a flag that also takes a version: --corpus, --corpus=latest, --corpus=v1.0.2
         corpus: { type: 'boolean' },
         'corpus-filter': { type: 'string', multiple: true },
@@ -85,6 +93,12 @@ const oauthSecure = isTrue(argv['oauth-secure'] || process.env.IMAPKIT_OAUTH_SEC
 const oauthIssuer = argv['oauth-issuer'] || process.env.IMAPKIT_OAUTH_ISSUER;
 const quirksList = listOption(argv.quirk || process.env.IMAPKIT_QUIRKS);
 const scriptSeed = argv['script-seed'] || process.env.IMAPKIT_SCRIPT_SEED;
+const userCount = argv.users || process.env.IMAPKIT_USERS;
+const userPattern = argv['user-pattern'] || process.env.IMAPKIT_USER_PATTERN;
+const usersFile = argv['users-file'] || process.env.IMAPKIT_USERS_FILE;
+const maxConnections = argv['max-connections'] || process.env.IMAPKIT_MAX_CONNECTIONS;
+const uidvalidity = argv.uidvalidity || process.env.IMAPKIT_UIDVALIDITY;
+const debugUsers = listOption(argv['debug-user'] || process.env.IMAPKIT_DEBUG_USER);
 const pluginsList = listOption(argv.plugin || process.env.IMAPKIT_PLUGINS).map(plugin => plugin.toUpperCase());
 const secure = isTrue(argv.secure || process.env.IMAPKIT_SECURE);
 const debug = isTrue(argv.debug || process.env.IMAPKIT_DEBUG);
@@ -162,6 +176,21 @@ if (argv.help) {
     if (scriptSeed !== undefined) {
         config.scriptSeed = Number(scriptSeed);
     }
+    if (userCount !== undefined) {
+        config.userTemplate = parseUserPattern(userCount, userPattern);
+    }
+    if (maxConnections !== undefined) {
+        config.maxConnections = Number(maxConnections);
+    }
+    if (debugUsers.length) {
+        // --debug-user turns on --debug for the sessions of matching users
+        config.debug = true;
+        config.debugUser = debugUsers;
+    }
+    if (uidvalidity !== undefined) {
+        // --uidvalidity=per-account or perAccount
+        config.uidvalidity = /^per-?account$/i.test(uidvalidity) ? 'perAccount' : uidvalidity;
+    }
     if (tlsPort) {
         config.tls = { port: Number(tlsPort) };
     }
@@ -195,6 +224,10 @@ if (argv.help) {
             loadedCorpus = await prepareCorpus(corpus);
             config.storage = loadedCorpus.corpus.storage;
         }
+        if (usersFile) {
+            // users of the file come on top of the users of the --config file
+            config.users = Object.assign({}, config.users, loadUsersFile(usersFile));
+        }
         server = imapkit(config);
     } catch (err) {
         // an unknown plugin or quirk name, invalid storage ...
@@ -206,8 +239,21 @@ if (argv.help) {
         listening => {
             // the actual port, also for -p 0
             console.log('ImapKit successfully%s listening on port %s', isSecure ? ' and securely' : '', listening);
+            const accounts = server.control.listAccounts();
+            if (accounts.length > 1) {
+                console.log('%s users in %s accounts, each account is built on first use', Object.keys(server.users).length, accounts.length);
+            }
             if (loadedCorpus) {
                 corpusSummary(loadedCorpus).forEach(line => console.log(line));
+                if (accounts.length > 50) {
+                    // every account gets a copy of the message objects (the sources are shared), built on first login
+                    const messages = Object.values(loadedCorpus.corpus.counts).reduce((sum, value) => sum + value, 0);
+                    console.warn(
+                        'Warning: %s accounts with a copy of the corpus each, up to %s messages in memory once every account logged in',
+                        accounts.length,
+                        (messages * accounts.length).toLocaleString('en-US')
+                    );
+                }
             }
             if (server.tlsServer) {
                 console.log('ImapKit listening for TLS connections on port %s', server.tlsServer.address().port);

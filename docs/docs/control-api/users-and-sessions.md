@@ -6,56 +6,56 @@ description: Manage user accounts at runtime, list connected sessions, disconnec
 
 # Users and sessions
 
-These methods of `server.control` manage accounts and connected sessions, and control the server's lifecycle. All users share the same mailbox tree, see [Authentication](../guides/authentication.md) for how users log in.
+These methods of `server.control` manage users, accounts and connected sessions, and control the server's lifecycle. Every user has a mailbox tree of its own unless `store` puts it on the tree of another user, see [Accounts](../guides/accounts.md), and [Authentication](../guides/authentication.md) for how users log in.
 
 ## Users
 
 ### listUsers()
 
 ```typescript
-listUsers(): { name: string; xoauth2: boolean }[]
+listUsers(): { name: string; xoauth2: boolean; store: string }[]
 ```
 
-Lists the users ordered by name, without credentials. `xoauth2` is true for a user with an access token for XOAUTH2 and OAUTHBEARER.
+Lists the users ordered by name, without credentials. `xoauth2` is true for a user with an access token for XOAUTH2 and OAUTHBEARER, `store` names the user whose mailbox tree the user logs in to (the user itself, or the owner of its shared group).
 
 ```javascript
 server.control.listUsers();
-// [ { name: 'testuser', xoauth2: true } ]
+// [ { name: 'testuser', xoauth2: true, store: 'testuser' } ]
 ```
 
 ### addUser(name, options)
 
 ```typescript
-addUser(name: string, options: { password?: string; xoauth2?: { accessToken: string; sessionTimeout?: number } }): void
+addUser(name: string, options: { password?: string; xoauth2?: { accessToken: string }; store?: string }): void
 ```
 
-| Parameter                        | Description                                                                                                                                                                |
-| -------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `name`                           | user name, a non-empty string                                                                                                                                              |
-| `options.password`               | password for the LOGIN command and AUTHENTICATE PLAIN                                                                                                                      |
-| `options.xoauth2.accessToken`    | access token for XOAUTH2 and OAUTHBEARER                                                                                                                                   |
-| `options.xoauth2.sessionTimeout` | deprecated and ignored, stored with the token in milliseconds, default 3600000. ImapKit does not expire tokens, replace the token with `updateUser` to test an expired one |
-| `options.displayName`            | display name, the `name` claim of the [OAuth provider](../guides/oauth.md)                                                                                                 |
-| `options.oauth.consent`          | consent policy of sign-ins that name the user in `login_hint`, see [Choosing the outcome](../guides/oauth.md#choosing-the-outcome)                                         |
+| Parameter                     | Description                                                                                                                        |
+| ----------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| `name`                        | user name, a non-empty string                                                                                                      |
+| `options.password`            | password for the LOGIN command and AUTHENTICATE PLAIN                                                                              |
+| `options.xoauth2.accessToken` | access token for XOAUTH2 and OAUTHBEARER                                                                                           |
+| `options.displayName`         | display name, the `name` claim of the [OAuth provider](../guides/oauth.md)                                                         |
+| `options.oauth.consent`       | consent policy of sign-ins that name the user in `login_hint`, see [Choosing the outcome](../guides/oauth.md#choosing-the-outcome) |
+| `options.store`               | the user whose mailbox tree the user shares (a [shared group](../guides/accounts.md#shared-groups)), a tree of its own if not set  |
 
-**Errors:** `INVALID` for an empty name, a password that is not a string, an `xoauth2` without an `accessToken` string, a `displayName` that is not a string or an unknown consent policy, `ALREADYEXISTS` for an existing user.
+**Errors:** `INVALID` for an empty name, a password that is not a string, an `xoauth2` without an `accessToken` string, a `displayName` that is not a string, an unknown consent policy or a `store` that names no user or a member of another group, `ALREADYEXISTS` for an existing user.
 
 ```javascript
 server.control.addUser('alice', { password: 'secret' });
 server.control.addUser('bob', { password: 'pw', xoauth2: { accessToken: 'tok' } });
 server.control.listUsers();
-// [ { name: 'alice', xoauth2: false }, { name: 'bob', xoauth2: true }, { name: 'testuser', xoauth2: true } ]
+// [ { name: 'alice', xoauth2: false, store: 'alice' }, { name: 'bob', xoauth2: true, store: 'bob' }, { name: 'testuser', xoauth2: true, store: 'testuser' } ]
 ```
 
 ### updateUser(name, options)
 
 ```typescript
-updateUser(name: string, options: { password?: string; xoauth2?: { accessToken: string; sessionTimeout?: number } | null }): void
+updateUser(name: string, options: { password?: string; xoauth2?: { accessToken: string } | null; store?: string | null }): void
 ```
 
-Changes the password, the access token, the display name or the OAuth consent policy of a user. Options that are not given stay as they are, `xoauth2: null`, `displayName: null` and `oauth: null` remove them. Sessions that are logged in already stay logged in. Use it to test how a client handles a password change or an expired token on its next login.
+Changes the password, the access token, the display name, the OAuth consent policy or the store of a user. Options that are not given stay as they are, `xoauth2: null`, `displayName: null`, `oauth: null` and `store: null` remove them. Sessions that are logged in already stay logged in, also on the store they logged in to: a new `store` applies from the next login. Use it to test how a client handles a password change or an expired token on its next login.
 
-**Errors:** `NONEXISTENT` for an unknown user, `INVALID` as for `addUser()`.
+**Errors:** `NONEXISTENT` for an unknown user, `INVALID` as for `addUser()`, `CANNOT` for moving the owner of a group that has members.
 
 ### deleteUser(name, options)
 
@@ -63,9 +63,42 @@ Changes the password, the access token, the display name or the OAuth consent po
 deleteUser(name: string, options?: { disconnect?: boolean }): void
 ```
 
-Deletes a user. Its sessions are disconnected with `* BYE User was deleted`, unless `disconnect` is `false`. The mailboxes stay, as they are shared by all users.
+Deletes a user. Its sessions are disconnected with `* BYE User was deleted`, unless `disconnect` is `false`. Its mailbox tree goes away with it. A member of a shared group leaves the tree of the group as it is.
+
+**Errors:** `NONEXISTENT` for an unknown user, `CANNOT` for the owner of a group that has members (move or delete them first).
+
+## Accounts
+
+### listAccounts()
+
+```typescript
+listAccounts(): { user: string; members: string[]; built: boolean; sessions: number }[]
+```
+
+Lists the accounts, one per mailbox tree, ordered by the user that owns it. `members` are the other users of a shared group, `built` is false until the account is first used, `sessions` counts the sessions logged in to it.
+
+### account(user)
+
+```typescript
+account(user: string): Control
+```
+
+Returns the control API of one account: every operation of the returned object works on the mailbox tree of `user` (for a member of a group, the tree of the group). A server with several accounts needs it for the mailbox and message operations, see [Accounts](../guides/accounts.md#control-api).
+
+```javascript
+server.control.account('alice').addMessage('INBOX', { raw: 'Subject: hi\r\n\r\nHello' });
+```
 
 **Errors:** `NONEXISTENT` for an unknown user.
+
+### stats(options) and accountStats(user)
+
+```typescript
+stats(options?: { accounts?: boolean }): Record<string, unknown>
+accountStats(user: string): Record<string, unknown>
+```
+
+Load test counters: sessions, connections, logins, commands by result, bytes in and out and command latency, for the server and every account that was used (`accounts: false` leaves the accounts out), or for one account. See [Load testing](../guides/load-testing.md#counters).
 
 ## Sessions
 
@@ -81,6 +114,7 @@ Describes the connected sessions, ordered by session number. Every connection ge
 | --------------- | ---------------- | ---------------------------------------------------------------- |
 | `session`       | `number`         | session number                                                   |
 | `user`          | `string \| null` | the logged in user, null before login                            |
+| `store`         | `string \| null` | the owner of the mailbox tree the session logged in to           |
 | `state`         | `string`         | `Not Authenticated`, `Authenticated`, `Selected` or `Logout`     |
 | `mailbox`       | `string \| null` | storage name of the selected mailbox                             |
 | `readOnly`      | `boolean`        | true if the mailbox was opened with EXAMINE                      |
@@ -157,7 +191,7 @@ An idling client receives the line right away. Since the bytes are not tied to a
 reset(): void
 ```
 
-Restores the mailboxes and users of the server options and disconnects every session with `* BYE Server reset`. Plugins restore their own state on the `reset` [event](./events.md#reset): QUOTA its limits, METADATA its server annotations. Script rules stay, `server.script.clear()` removes them.
+Restores the users of the server options, drops every account (the next login builds a fresh copy of its mailboxes, with the quota limits and annotations of the options), sets the [load test counters](../guides/load-testing.md#counters) back to zero and disconnects every session with `* BYE Server reset`. Plugins restore their own server-wide state on the `reset` [event](./events.md#reset), METADATA its shared server annotations. Script rules stay, `server.script.clear()` removes them.
 
 Use it to reuse one long running server between tests, for example a server started with the `imapkit` command and reset with `POST /v1/reset` before every test.
 

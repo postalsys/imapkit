@@ -6,7 +6,7 @@ description: Users and credentials, LOGIN, AUTHENTICATE PLAIN, XOAUTH2 and OAUTH
 
 # Authentication
 
-ImapKit is a single mailbox tree server: every user who logs in sees the same mailboxes. Users exist so that clients can test their login code, and so that the ACL plugin can tell the owner apart from other users (see [Access control](../extensions/access-control.md)).
+Every user has an account of its own: a mailbox tree that starts as a copy of the `storage` option, unless `users[name].store` puts the user on the mailboxes of another user (see [Accounts](./accounts.md)). Users exist so that clients can test their login code, so that one server can stand in for many accounts in a [load test](./load-testing.md), and so that the ACL plugin can tell the owner of a shared mailbox tree apart from the other users (see [Access control](../extensions/access-control.md)).
 
 ## Users
 
@@ -16,7 +16,7 @@ Without a `users` option there is one account:
 | ---------- | ---------- | ----------------------------------- |
 | `testuser` | `testpass` | `testtoken`                         |
 
-The `users` option replaces this list. Each key is a user name, each value takes a `password` and an optional `xoauth2` object with the `accessToken` for XOAUTH2 and OAUTHBEARER:
+The `users` option replaces this list. Each key is a user name, each value takes a `password` and an optional `xoauth2` object with the `accessToken` for XOAUTH2 and OAUTHBEARER. A user can also have `store`, `storage`, `quota` and `maxConnections` (see [Accounts](./accounts.md) and [Load testing](./load-testing.md)), and `userTemplate` or `--users` generates many users at once:
 
 ```javascript title="users.js"
 import imapkit from 'imapkit';
@@ -34,7 +34,7 @@ const server = imapkit({
 
 For a client that runs the whole OAuth sign-in, with a browser, real expiry, refresh and revocation, turn on the [OAuth provider](./oauth.md): its tokens log in through the same mechanisms, and the static token keeps working next to them.
 
-The `xoauth2` object also takes a `sessionTimeout` (milliseconds, default one hour). It is deprecated: ImapKit keeps it from hoodiecrow, stores and lists it, but never uses it, access tokens do not expire. To test how a client handles an expired token, replace the token with [`control.updateUser()`](#users-at-runtime): a login with the old token then fails like an expired one.
+Access tokens do not expire (ImapKit 6.0 removed the `xoauth2.sessionTimeout` setting, which never had an effect). To test how a client handles an expired token, replace the token with [`control.updateUser()`](#users-at-runtime): a login with the old token then fails like an expired one.
 
 ## LOGIN
 

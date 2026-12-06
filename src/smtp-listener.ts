@@ -5,9 +5,12 @@ import type { OAuthProvider } from './oauth/provider.js';
 
 /**
  * Starts an SMTP server that appends every received message to the INBOX
- * of the given ImapKit IMAP server. Any sender, recipient and password are
- * accepted. With the OAuth provider, AUTH XOAUTH2 is offered too and checks
- * the access token like the IMAP login does.
+ * of the given ImapKit IMAP server. On a server where every user is on one
+ * mail store, any sender, recipient and password are accepted and the
+ * message goes to that store. With several accounts, a client must log in
+ * (AUTH PLAIN or LOGIN with the IMAP password) and the message goes to the
+ * INBOX of the account it logged in to. With the OAuth provider, AUTH
+ * XOAUTH2 is offered too and checks the access token like the IMAP login does.
  *
  * @param {Number} smtpPort - port to listen on for SMTP commands
  * @param {Object} imapServer - the ImapKit IMAP server
@@ -29,6 +32,13 @@ export function startSMTPServer(smtpPort: number, imapServer: IMAPServer, callba
         onAuth(auth, session, done) {
             // XOAUTH2 is only offered with the OAuth provider
             if (auth.method !== 'XOAUTH2') {
+                if (imapServer.soleOwner() === false) {
+                    // several accounts: the password decides which one the messages go to
+                    const user = imapServer.getUser(auth.username);
+                    if (!user || typeof user.password !== 'string' || auth.password !== user.password) {
+                        return done(new Error('Invalid username or password'));
+                    }
+                }
                 return done(null, { user: auth.username });
             }
             const result = imapServer.checkAccessToken(auth.accessToken || '', auth.username, 'smtp');
@@ -38,13 +48,26 @@ export function startSMTPServer(smtpPort: number, imapServer: IMAPServer, callba
             }
             done(null, { user: result.user });
         },
+        onMailFrom(address, session, done) {
+            // RFC 4954 section 6: 530 when the server needs authentication before MAIL
+            if (!session.user && imapServer.soleOwner() === false) {
+                return done(Object.assign(new Error('Authentication required, log in with the IMAP user name and password'), { responseCode: 530 }));
+            }
+            done();
+        },
         onData(stream, session, done) {
             const chunks: Buffer[] = [];
             stream.on('data', (chunk: Buffer) => chunks.push(chunk));
             stream.on('error', done);
             stream.on('end', () => {
+                const user = typeof session.user === 'string' ? session.user : '';
+                // the store of the user that logged in, or the only store (any user name is fine there)
+                const store = imapServer.getUser(user) ? imapServer.getStore(user) : imapServer.soleStore();
+                if (!store) {
+                    return done(new Error('No account for this message'));
+                }
                 // smtp-server has already removed the dot-stuffing (RFC 5321 section 4.5.2)
-                imapServer.appendMessage('INBOX', [], false, Buffer.concat(chunks).toString('binary'));
+                imapServer.withStore(store, () => imapServer.appendMessage('INBOX', [], false, Buffer.concat(chunks).toString('binary')));
                 done();
             });
         }

@@ -22,6 +22,8 @@ const sidebars: SidebarsConfig = {
             items: [
                 'guides/writing-client-tests',
                 'guides/storage',
+                'guides/accounts',
+                'guides/load-testing',
                 'guides/synthetic-corpus',
                 'guides/authentication',
                 'guides/oauth',
@@ -71,7 +73,14 @@ const sidebars: SidebarsConfig = {
         {
             type: 'category',
             label: 'Reference',
-            items: ['reference/server-options', 'reference/server-api', 'reference/custom-plugins', 'reference/migrating-from-4', 'reference/known-issues']
+            items: [
+                'reference/server-options',
+                'reference/server-api',
+                'reference/custom-plugins',
+                'reference/migrating-to-6',
+                'reference/migrating-from-4',
+                'reference/known-issues'
+            ]
         },
         {
             type: 'category',

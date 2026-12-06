@@ -114,7 +114,7 @@ export function corpusArchive(version = 'v9.9.9'): Buffer {
     return tarGz(files);
 }
 
-// @types/node stays on Node.js 20, which has no zstd
+// zstd is in Node.js 22.15 and newer, earlier 22.x releases do not have it
 const zstd = zlib as unknown as { zstdCompressSync?: (data: Buffer) => Buffer };
 
 /** true when the runtime can write and read messages packs */

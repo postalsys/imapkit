@@ -25,6 +25,8 @@ Adds `GETMETADATA` and `SETMETADATA` for server annotations (mailbox name `""`) 
 | `metadataMaxEntries` | `100`   | Entries per mailbox, and for the server. Above it, `NO [METADATA TOOMANY]` |
 | `metadataPrivate`    | `true`  | `false` refuses `/private` entries with `NO [METADATA NOPRIVATE]`          |
 
+Server annotations under `/shared` belong to the server: every account sees the same ones, and a change reaches the sessions of every account that used `ENABLE METADATA`. Those under `/private` belong to the user ([RFC 5464 section 3.2](https://www.rfc-editor.org/rfc/rfc5464#section-3.2)), so every [account](../guides/accounts.md) has its own, starting from the `/private` entries of the `metadata` option. Mailbox annotations belong to the mailbox, and so to its account.
+
 Initial mailbox annotations come from a `metadata` object on the mailbox in the storage:
 
 ```javascript
@@ -122,6 +124,8 @@ const server = imapkit({
 ```
 
 A resource that is missing from the option is not limited. Without the option there are no limits at all, and an invalid limit throws when the server is created.
+
+Every [account](../guides/accounts.md) has a quota root of its own: its usage counts its own mailboxes, and its limits start from the `quota` option, or from `users[name].quota` (`{ STORAGE, MESSAGE, MAILBOX }`) for one user. SETQUOTA and `control.account(user).setQuota()` change the limits of one account.
 
 - APPEND, COPY and MOVE (from outside the quota root) fail with `NO [OVERQUOTA]` when they would go over a limit, and CREATE or RENAME of INBOX when they would go over the MAILBOX limit. Nothing is stored then.
 - With `soft: true` these commands succeed, with an untagged `NO [OVERQUOTA]` warning.

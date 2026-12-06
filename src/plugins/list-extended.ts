@@ -196,7 +196,7 @@ export default function listExtendedPlugin(server: IMAPServer) {
             (includeNonExistent || exists(folder)) && filters.every(option => option.match!(folder as Mailbox, connection));
 
         // RFC 5258 section 3.1: SUBSCRIBED lists subscribed names, also the ones that are not mailboxes
-        let folders: Record<string, ListedFolder> = server.folderCache;
+        let folders: Record<string, ListedFolder> = server.store.folderCache;
         if (includeNonExistent) {
             folders = Object.assign(Object.create(null), folders, server.getSubscriptionTree());
         }

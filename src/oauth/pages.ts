@@ -45,6 +45,7 @@ legend{font-weight:600;margin:0 0 8px;padding:0}
 .acct{display:flex;align-items:center;gap:11px;padding:9px 12px;border:1px solid var(--line);border-radius:10px;margin-bottom:6px;cursor:pointer}
 .acct:has(input:checked){border-color:var(--accent);background:var(--accent-soft)}
 .acct input{accent-color:var(--accent);width:16px;height:16px;margin:0;flex:none}
+.acct.other input{flex:1;width:auto;height:auto;padding:6px 8px;border:1px solid var(--line);border-radius:6px;font:inherit;color:inherit;background:transparent}
 .av{width:30px;height:30px;border-radius:50%;color:#fff;display:grid;place-items:center;font-weight:700;font-size:13px;flex:none}
 .who{min-width:0;flex:1}
 .nm{font-weight:600;line-height:1.25;overflow-wrap:anywhere}
@@ -138,6 +139,11 @@ const OTHER_OUTCOMES: [string, string][] = [
     ['no-redirect', 'Do not redirect (let the client time out)']
 ];
 
+/** the most accounts the pages list, a load test can have thousands */
+const LISTED_USERS = 25;
+/** the most user names the consent page suggests while typing */
+const MAX_SUGGESTED_USERS = 5000;
+
 /**
  * The consent page: pick an account, Allow or Deny
  *
@@ -179,8 +185,28 @@ export function consentPage(data: { request: PendingRequest; users: PageUser[]; 
         // checked when the request came in
     }
 
-    const accounts = users.length
-        ? users
+    // a server with many users (a load test) lists a few, the others are typed: the datalist offers matching names as
+    // the user types, without any script
+    const many = users.length > LISTED_USERS;
+    // the chosen user first, then the others up to the limit
+    const chosen = users.filter(user => user.name === selected);
+    const others = users.filter(user => user.name !== selected).slice(0, LISTED_USERS - chosen.length);
+    const listed = many ? chosen.concat(others) : users;
+    const other = many
+        ? '<label class="acct other">Other account <input type="text" name="otherUser" list="all-users" autocomplete="off" placeholder="Type a user name"></label>' +
+          '<datalist id="all-users">' +
+          users
+              .slice(0, MAX_SUGGESTED_USERS)
+              .map(user => '<option value="' + escapeHtml(user.name) + '">')
+              .join('') +
+          '</datalist><p class="muted small">' +
+          users.length.toLocaleString('en-US') +
+          ' users, the first ' +
+          others.length +
+          ' are listed. A typed name wins over the choice above.</p>'
+        : '';
+    const accounts = listed.length
+        ? listed
               .map(user => {
                   const badges = [
                       user.name === request.hintUser ? '<span class="tag info">login_hint</span>' : '',
@@ -193,7 +219,8 @@ export function consentPage(data: { request: PendingRequest; users: PageUser[]; 
                       escapeHtml(user.name) +
                       '"' +
                       (user.name === selected ? ' checked' : '') +
-                      ' required>' +
+                      (many ? '' : ' required') +
+                      '>' +
                       avatar(user.displayName || user.name) +
                       '<span class="who"><span class="nm">' +
                       escapeHtml(user.displayName || user.name) +
@@ -204,7 +231,7 @@ export function consentPage(data: { request: PendingRequest; users: PageUser[]; 
                       '</label>'
                   );
               })
-              .join('')
+              .join('') + other
         : '<p class="muted">This server has no users, so only Deny is possible.</p>';
 
     const scopeItems = request.scope
@@ -340,7 +367,12 @@ export function indexPage(data: { issuer: string; consent: ConsentPolicy; client
             .join('') +
         '</tbody></table>' +
         '<h2>Users</h2><p class="small">' +
-        (users.length ? users.map(user => '<code>' + escapeHtml(user.name) + '</code>').join(' ') : 'none') +
+        (users.length
+            ? users
+                  .slice(0, LISTED_USERS)
+                  .map(user => '<code>' + escapeHtml(user.name) + '</code>')
+                  .join(' ') + (users.length > LISTED_USERS ? ' and ' + (users.length - LISTED_USERS).toLocaleString('en-US') + ' more' : '')
+            : 'none') +
         '</p><h2>Endpoints</h2><p class="small">' +
         endpoints.map(path => '<code>' + escapeHtml(path) + '</code>').join(' ') +
         '</p>';

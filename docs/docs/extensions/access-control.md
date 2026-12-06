@@ -1,31 +1,31 @@
 ---
 title: Access Control
 sidebar_position: 6
-description: The ACL plugin of ImapKit, with LIST-MYRIGHTS, the aclOwner option, ACLs in storage and how the rights of users other than the owner are enforced.
+description: The ACL plugin of ImapKit, with LIST-MYRIGHTS, shared groups of users, ACLs in storage and how the rights of users other than the owner are enforced.
 ---
 
 # Access control
 
-|               |                                                                                                        |
-| ------------- | ------------------------------------------------------------------------------------------------------ |
-| Plugin        | `ACL`                                                                                                  |
-| Capabilities  | `ACL`, `RIGHTS=texk`, and `LIST-MYRIGHTS` when LIST-EXTENDED is loaded                                 |
-| RFC           | [RFC 4314](https://www.rfc-editor.org/rfc/rfc4314), [RFC 8440](https://www.rfc-editor.org/rfc/rfc8440) |
-| Server option | `aclOwner` (default `"testuser"`)                                                                      |
-| Commands      | `SETACL`, `DELETEACL`, `GETACL`, `LISTRIGHTS`, `MYRIGHTS`, and the `MYRIGHTS` return option of LIST    |
+|              |                                                                                                        |
+| ------------ | ------------------------------------------------------------------------------------------------------ |
+| Plugin       | `ACL`                                                                                                  |
+| Capabilities | `ACL`, `RIGHTS=texk`, and `LIST-MYRIGHTS` when LIST-EXTENDED is loaded                                 |
+| RFC          | [RFC 4314](https://www.rfc-editor.org/rfc/rfc4314), [RFC 8440](https://www.rfc-editor.org/rfc/rfc8440) |
+| Users        | the owner of a mail store, and the users that share it with `users[name].store`                        |
+| Commands     | `SETACL`, `DELETEACL`, `GETACL`, `LISTRIGHTS`, `MYRIGHTS`, and the `MYRIGHTS` return option of LIST    |
 
-ImapKit has a single mailbox tree that every user shares (see [Authentication](../guides/authentication.md)). With the ACL plugin, the owner has every right on every mailbox, and every other user only gets what the ACL of a mailbox grants them. This is how you test a client against shared mailboxes, read-only folders and permission errors.
+Every user has a mailbox tree of its own, and `users[name].store` puts a user on the mailbox tree of another user, a shared group (see [Accounts](../guides/accounts.md#shared-groups)). With the ACL plugin, the user that owns a mailbox tree has every right on its mailboxes, and every other user of the group only gets what the ACL of a mailbox grants them. This is how you test a client against shared mailboxes, read-only folders and permission errors.
 
 ## Setting up users and ACLs
 
-The owner is the user named by the `aclOwner` option, `testuser` by default. Add other users with the `users` option, and give them rights with the `acl` property of a mailbox in the storage:
+The owner is the user the mailbox tree belongs to. Add the other users with the `users` option and `store`, and give them rights with the `acl` property of a mailbox in the storage (ImapKit 5 had an `aclOwner` option instead, 6.0 refuses it):
 
 ```javascript
 const server = imapkit({
     plugins: ['ACL', 'LIST-EXTENDED'],
     users: {
         testuser: { password: 'testpass' },
-        otheruser: { password: 'secret' }
+        otheruser: { password: 'secret', store: 'testuser' }
     },
     storage: {
         INBOX: { acl: { otheruser: 'lr', anyone: 'l' }, messages: [/* four messages */] },
