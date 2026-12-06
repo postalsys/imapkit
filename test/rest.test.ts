@@ -133,8 +133,8 @@ describe('REST API', () => {
         assert.strictEqual((await call('POST', '/v1/users', { name: 'other', password: 'secret' })).status, 201);
         assert.strictEqual((await call('PUT', '/v1/users/other', { password: 'changed' })).status, 200);
         assert.deepStrictEqual((await call('GET', '/v1/users')).body, [
-            { name: 'other', xoauth2: false },
-            { name: 'testuser', xoauth2: true }
+            { name: 'other', xoauth2: false, store: 'other' },
+            { name: 'testuser', xoauth2: true, store: 'testuser' }
         ]);
 
         const session = await new Promise<Session>(resolve => openSession((server.address() as AddressInfo).port, resolve));

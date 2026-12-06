@@ -23,6 +23,8 @@ import {
 } from './store-operations.js';
 import type { FlagMode, UidValidityOptions } from './store-operations.js';
 import { checkOutcome } from './oauth/policy.js';
+import { storeSettingError } from './mail-store.js';
+import type { MailStore } from './mail-store.js';
 import type { ConsentPolicy } from './oauth/policy.js';
 import type { IMAPConnection, IMAPServer, Mailbox, Message, StorageMailbox, StorageNamespace, UserData } from './types.js';
 
@@ -69,6 +71,8 @@ interface MessageInfo {
 interface SessionInfo {
     session: number;
     user: string | null;
+    /** the owner of the mail store the session is logged in to, null before login */
+    store: string | null;
     state: string;
     /** storage name of the selected mailbox */
     mailbox: string | null;
@@ -89,7 +93,10 @@ interface NewMessage {
 }
 
 /** The credentials of a user, see UserData */
-type UserOptions = Pick<UserData, 'password' | 'xoauth2' | 'displayName' | 'oauth'>;
+type UserOptions = Pick<UserData, 'password' | 'xoauth2' | 'displayName' | 'oauth'> & {
+    /** the user whose mail store the user shares, null gives the user a store of its own */
+    store?: string | null | undefined;
+};
 
 /** What a REST route handler gets, see src/rest.ts */
 interface RouteRequest {
@@ -178,8 +185,12 @@ class Control {
     mailboxInfoHandlers: ((mailbox: Mailbox, info: MailboxInfo) => void)[];
     messageInfoHandlers: ((message: Message, info: MessageInfo) => void)[];
 
+    /** the control APIs of account(), one per store */
+    scoped: WeakMap<MailStore, Control>;
+
     constructor(server: IMAPServer) {
         this.server = server;
+        this.scoped = new WeakMap();
         this.routes = [];
         this.snapshotHandlers = [];
         this.mailboxInfoHandlers = [];
@@ -326,12 +337,12 @@ class Control {
         };
 
         const storage: Record<string, StorageNamespace> = {};
-        Object.keys(server.storage).forEach(key => {
+        Object.keys(server.store.storage).forEach(key => {
             if (key === 'INBOX') {
-                storage.INBOX = copyMailbox(server.storage.INBOX);
+                storage.INBOX = copyMailbox(server.store.storage.INBOX);
                 return;
             }
-            const namespace = server.storage[key];
+            const namespace = server.store.storage[key];
             storage[key] = Object.assign(copyProperties(namespace, NAMESPACE_SKIP), { folders: copyFolders(namespace.folders || {}) });
         });
         return storage;
@@ -343,9 +354,9 @@ class Control {
      * @return {Array} mailboxes ordered by name
      */
     listMailboxes(): MailboxInfo[] {
-        return Object.keys(this.server.folderCache)
+        return Object.keys(this.server.store.folderCache)
             .sort()
-            .map(path => this.describeMailbox(this.server.folderCache[path]));
+            .map(path => this.describeMailbox(this.server.store.folderCache[path]));
     }
 
     /**
@@ -656,17 +667,72 @@ class Control {
      *
      * @return {Array} `{ name, xoauth2 }`, xoauth2 is true for a user with an access token
      */
-    listUsers(): { name: string; xoauth2: boolean }[] {
+    listUsers(): { name: string; xoauth2: boolean; store: string }[] {
         return Object.keys(this.server.users)
             .sort()
-            .map(name => ({ name, xoauth2: !!(this.server.users[name].xoauth2 && this.server.users[name].xoauth2.accessToken) }));
+            .map(name => ({
+                name,
+                xoauth2: !!(this.server.users[name].xoauth2 && this.server.users[name].xoauth2.accessToken),
+                store: this.server.storeOwner(name) || name
+            }));
+    }
+
+    /**
+     * Lists the accounts: every mail store, by the user that owns it, with the users that share it
+     *
+     * @return {Array} `{ user, members, built, sessions }` ordered by owner: `members` are the other users of the store,
+     *   `built` is false until the store is first used, `sessions` counts the sessions logged in to it
+     */
+    listAccounts(): { user: string; members: string[]; built: boolean; sessions: number }[] {
+        const members = new Map<string, string[]>();
+        for (const name of Object.keys(this.server.users)) {
+            const owner = this.server.storeOwner(name) || name;
+            const list = members.get(owner) || [];
+            if (owner !== name) {
+                list.push(name);
+            }
+            members.set(owner, list);
+        }
+        return [...members.keys()].sort().map(user => {
+            const store = this.server.stores.get(user);
+            return { user, members: (members.get(user) as string[]).sort(), built: !!store, sessions: store ? store.sessions.size : 0 };
+        });
+    }
+
+    /**
+     * Returns the control API for the mail store of one user: every operation of the returned object works on that
+     * store (`control.account('alice').addMessage('INBOX', ...)`). A server with several stores needs it for the
+     * operations on mailboxes and messages, a server where every user is on one store does not
+     *
+     * @param {String} user User name, a member of a shared group gets the store of its owner
+     * @return {Control} the scoped API
+     * @throws {ImapKitError} NONEXISTENT for an unknown user
+     */
+    account(user: string): Control {
+        const store = this.server.getStore(user);
+        const cached = this.scoped.get(store);
+        if (cached) {
+            return cached;
+        }
+        const scoped = new Proxy(this, {
+            get: (target, key) => {
+                const value: unknown = Reflect.get(target, key, target);
+                if (typeof value !== 'function') {
+                    return value;
+                }
+                return (...args: unknown[]) => this.server.withStore(store, () => (value as (...a: unknown[]) => unknown).apply(target, args));
+            }
+        });
+        this.scoped.set(store, scoped);
+        return scoped;
     }
 
     /**
      * Adds a user
      *
      * @param {String} name User name
-     * @param {Object} options `{ password, xoauth2: { accessToken }, displayName, oauth: { consent } }`
+     * @param {Object} options `{ password, xoauth2: { accessToken }, displayName, oauth: { consent }, store }`, `store`
+     *   puts the user on the mail store of another user (a shared group)
      */
     addUser(name: string, options: UserOptions): void {
         if (typeof name !== 'string' || !name) {
@@ -675,17 +741,20 @@ class Control {
         if (Object.hasOwn(this.server.users, name)) {
             throw new ImapKitError('User ' + JSON.stringify(name) + ' already exists', 'ALREADYEXISTS');
         }
-        this.server.users[name] = this.userData({}, options);
+        this.server.users[name] = this.userData({}, options, name);
+        this.server.usersChanged();
     }
 
     /**
      * Changes the password, the XOAUTH2 token, the display name or the OAuth consent policy of a user
      *
      * @param {String} name User name
-     * @param {Object} options `{ password, xoauth2, displayName, oauth }`, null xoauth2, displayName or oauth removes it
+     * @param {Object} options `{ password, xoauth2, displayName, oauth, store }`, null xoauth2, displayName, oauth or
+     *   store removes it. A new store applies to the next login, sessions keep the store they logged in to
      */
     updateUser(name: string, options: UserOptions): void {
-        this.server.users[name] = this.userData(this.requireUser(name), options);
+        this.server.users[name] = this.userData(this.requireUser(name), options, name);
+        this.server.usersChanged();
     }
 
     /**
@@ -696,7 +765,14 @@ class Control {
      */
     deleteUser(name: string, options: { disconnect?: boolean | undefined } = {}): void {
         this.requireUser(name);
+        const members = this.server.storeMembers(name);
+        if (members.length) {
+            throw new ImapKitError('User ' + JSON.stringify(name) + ' owns the store of ' + members.join(', ') + ', move them first', 'CANNOT');
+        }
         delete this.server.users[name];
+        // the store of the user goes away with it, a member leaves the store of its group as it is
+        this.server.stores.delete(name);
+        this.server.usersChanged();
         if (options.disconnect !== false) {
             this.findSessions({ user: name }).forEach(connection => connection.bye('User was deleted', 'USER DELETED'));
         }
@@ -709,9 +785,19 @@ class Control {
         return this.server.users[name];
     }
 
-    userData(user: UserData, options: UserOptions): UserData {
-        const { password, xoauth2, displayName, oauth } = options || ({} as UserOptions);
+    userData(user: UserData, options: UserOptions, name: string): UserData {
+        const { password, xoauth2, displayName, oauth, store } = options || ({} as UserOptions);
         const result: UserData = Object.assign({}, user);
+        if (store === null || store === name) {
+            delete result.store;
+        } else if (store !== undefined) {
+            const problem = storeSettingError(this.server.users, name, store, result.storage !== undefined);
+            if (problem) {
+                // moving the owner of a group is not possible, a setting that names no valid store is invalid
+                throw new ImapKitError(problem, this.server.storeMembers(name).length ? 'CANNOT' : 'INVALID');
+            }
+            result.store = store;
+        }
         if (displayName === null) {
             delete result.displayName;
         } else if (displayName !== undefined) {

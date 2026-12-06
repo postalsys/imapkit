@@ -63,7 +63,8 @@ export default function qresyncPlugin(server: IMAPServer) {
     const indexFolders = server.indexFolders;
     server.indexFolders = function (this: IMAPServer, ...args: Parameters<IMAPServer['indexFolders']>) {
         const result = indexFolders.apply(this, args);
-        Object.keys(this.folderCache).forEach(path => getExpunged(this.folderCache[path]));
+        const folderCache = this.store.folderCache;
+        Object.keys(folderCache).forEach(path => getExpunged(folderCache[path]));
         return result;
     };
 

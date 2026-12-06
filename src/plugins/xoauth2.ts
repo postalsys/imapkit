@@ -166,8 +166,7 @@ export default function xoauth2Plugin(server: IMAPServer) {
                 );
             };
         } else {
-            connection.state = 'Authenticated';
-            connection.username = user;
+            connection.authenticated(user);
             connection.send(
                 {
                     tag: parsed.tag,

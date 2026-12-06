@@ -13,6 +13,7 @@ import type {
     IMAPServer,
     Mailbox,
     MailboxChangeEvent,
+    MailStore,
     Message,
     Notification,
     NotifyEvent,
@@ -196,7 +197,9 @@ export default function notifyPlugin(server: IMAPServer) {
     };
 
     // the sessions that use NOTIFY, other than the one that caused a change (RFC 5465 section 5: SHOULD omit)
-    const listeners = (origin: IMAPConnection | null) => [...server.connections].filter(connection => connection !== origin && isActive(connection));
+    // the sessions of the store of the change
+    const listeners = (store: MailStore, origin: IMAPConnection | null) =>
+        [...store.sessions].filter(connection => connection !== origin && isActive(connection));
 
     /**
      * Builds an unsolicited STATUS response for a mailbox. With FlagChange the UNSEEN count is added
@@ -226,7 +229,7 @@ export default function notifyPlugin(server: IMAPServer) {
 
     // Reports a change of the messages of a mailbox that is not selected (RFC 5465 sections 5.1, 5.2 and 5.3)
     const messageEvent = (mailbox: Mailbox, event: string, items: string[], origin: IMAPConnection | null) => {
-        listeners(origin).forEach(connection => {
+        listeners(mailbox.store, origin).forEach(connection => {
             if (mailbox === connection.selectedMailbox || !canRead(connection, mailbox)) {
                 return;
             }
@@ -303,7 +306,7 @@ export default function notifyPlugin(server: IMAPServer) {
 
     server.on('mailbox', (change: MailboxChangeEvent) => {
         const mailbox = server.getMailbox(change.path);
-        listeners(change.origin).forEach(connection => {
+        listeners((change.mailbox && change.mailbox.store) || server.store, change.origin).forEach(connection => {
             switch (change.type) {
                 case 'create':
                     if (mailbox && canList(connection, mailbox)) {
@@ -342,7 +345,7 @@ export default function notifyPlugin(server: IMAPServer) {
     // RFC 5465 section 5.4: granting or revoking the "l" right counts as creating or deleting the mailbox. Section 5.9:
     // monitoring stops without the rights and starts again when they are granted, \NoAccess tells about the "r" right
     server.on('acl', (mailbox: Mailbox, previous: any) => {
-        listeners(null).forEach(connection => {
+        listeners(mailbox.store, null).forEach(connection => {
             const before = { list: canList(connection, mailbox, previous), read: canRead(connection, mailbox, previous) };
             const after = { list: canList(connection, mailbox), read: canRead(connection, mailbox) };
             if (before.list !== after.list) {
@@ -372,7 +375,7 @@ export default function notifyPlugin(server: IMAPServer) {
             // RFC 5465 sections 5.6 and 5.7: METADATA responses without ENABLE METADATA
             const path: string = command.attributes[0].value;
             const target = path === '' ? null : server.getMailbox(path);
-            listeners(notification.origin).forEach(connection => {
+            listeners(notification.store, notification.origin).forEach(connection => {
                 let wanted: boolean;
                 if (path === '') {
                     wanted = (connection.notifyState as NotifyState).groups.some(group => group.events.has('ServerMetadataChange'));
@@ -472,8 +475,8 @@ export default function notifyPlugin(server: IMAPServer) {
      * @param {Object} [target] IMAP connection, all sessions if not set
      */
     server.notifyOverflow = (target?: IMAPConnection) => {
-        listeners(null)
-            .filter(connection => !target || connection === target)
+        [...server.connections]
+            .filter(connection => isActive(connection) && (!target || connection === target))
             .forEach(connection => {
                 connection.notifyState = { selected: null, groups: [], unseen: new WeakMap() } as NotifyState;
                 deliver(connection, {
@@ -639,9 +642,9 @@ export default function notifyPlugin(server: IMAPServer) {
 
     // RFC 5465 section 3.1: the initial STATUS responses and the \NoAccess LIST responses of NOTIFY SET
     const sendInitialResponses = (connection: IMAPConnection, status: boolean, parsed: ParsedCommand, data: string) => {
-        const paths = Object.keys(server.folderCache).sort((a, b) => (a === 'INBOX' ? -1 : b === 'INBOX' ? 1 : a.localeCompare(b)));
+        const paths = Object.keys(server.store.folderCache).sort((a, b) => (a === 'INBOX' ? -1 : b === 'INBOX' ? 1 : a.localeCompare(b)));
         paths.forEach(path => {
-            const mailbox = server.folderCache[path];
+            const mailbox = server.store.folderCache[path];
             if (mailbox === connection.selectedMailbox || mailbox.flags.some((flag: string) => /^\\(Noselect|NonExistent)$/i.test(flag))) {
                 return;
             }

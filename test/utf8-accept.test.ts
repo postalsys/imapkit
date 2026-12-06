@@ -121,7 +121,7 @@ describe('UTF8=ACCEPT', () => {
                 assert.match(resp, /^\* 2 EXISTS\r\n(.*\r\n)*A9 OK /m);
 
                 // storage keeps modified UTF-7 names
-                const folders = Object.keys(ctx.server.folderCache);
+                const folders = Object.keys(ctx.server.store.folderCache);
                 assert.ok(folders.includes(encodeMailboxName('Старая&')), folders.join(', '));
                 assert.ok(folders.includes('&BCEEQgQwBEAEMARP-&-'), folders.join(', '));
                 assert.ok(!folders.includes(encodeMailboxName('Жар/Ü')), folders.join(', '));
@@ -135,7 +135,7 @@ describe('UTF8=ACCEPT', () => {
             assert.match(resp, /^A1 NO \[NONEXISTENT\] /m);
             assert.match(resp, /^A2 OK /m);
             assert.match(resp, /^\* LIST \(\\HasNoChildren\) "\/" "&BBY-"\r\nA3 OK/m);
-            assert.ok(ctx.server.folderCache['&-BBY-'], Object.keys(ctx.server.folderCache).join(', '));
+            assert.ok(ctx.server.store.folderCache['&-BBY-'], Object.keys(ctx.server.store.folderCache).join(', '));
             done();
         });
     });
@@ -228,7 +228,7 @@ describe('UTF8=ACCEPT', () => {
                 assert.match(resp, /^A1 NO .*RFC 9755 section 4/m);
                 assert.match(resp, /^A2 OK /m);
                 assert.match(resp, /^A3 OK /m);
-                assert.strictEqual(ctx.server.folderCache.INBOX.messages.length, 4);
+                assert.strictEqual(ctx.server.store.folderCache.INBOX.messages.length, 4);
                 done();
             }
         );

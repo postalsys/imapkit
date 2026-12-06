@@ -114,6 +114,23 @@ function mailboxAttribute(name: string) {
  * @param {Object} server IMAPServer instance
  * @param {Boolean} mailboxes If true, mailbox annotations are supported, otherwise only server annotations
  */
+/**
+ * Picks the entries whose names start with a prefix
+ *
+ * @param {Object} entries Lower case entry name to value
+ * @param {String} prefix "/shared/" or "/private/"
+ * @return {Object} the picked entries
+ */
+function pickEntries(entries: Record<string, string>, prefix: string): Record<string, string> {
+    const picked: Record<string, string> = Object.create(null);
+    Object.keys(entries).forEach(name => {
+        if (name.startsWith(prefix)) {
+            picked[name] = entries[name];
+        }
+    });
+    return picked;
+}
+
 function setup(server: IMAPServer, mailboxes: boolean) {
     if (server.metadataState) {
         // the other variant is already loaded, upgrade it if needed
@@ -140,15 +157,45 @@ function setup(server: IMAPServer, mailboxes: boolean) {
         maxSize: number;
         maxEntries: number;
         allowPrivate: boolean;
-        server: MetadataHolder;
     } = (server.metadataState = {
         mailboxes,
         maxSize: Number(options.metadataMaxSize) || DEFAULT_MAX_SIZE,
         maxEntries: Number(options.metadataMaxEntries) || DEFAULT_MAX_ENTRIES,
-        allowPrivate: options.metadataPrivate !== false,
-        // server annotations, normalized on first use like mailbox annotations
-        server: { path: '', metadata: options.metadata }
+        allowPrivate: options.metadataPrivate !== false
     });
+
+    // Server annotations (RFC 5464 section 3.2): the /shared entries belong to the server and every account sees the
+    // same ones, the /private entries belong to the user, so each account (mail store) has its own. Both start from
+    // the metadata option and are normalized on first use like mailbox annotations
+    let sharedServerEntries: Record<string, string> | null = null;
+    const optionEntries = (prefix: string) => pickEntries(getEntries({ path: '', metadata: options.metadata } as MetadataHolder), prefix);
+
+    /**
+     * Returns the server annotation holder of the store in scope: its `metadata` joins the shared entries of the
+     * server and the private entries of the store, and a change goes back to both
+     *
+     * @return {Object} holder
+     */
+    const serverHolder = (): MetadataHolder =>
+        server.storeState('metadata', () => {
+            let privateEntries: Record<string, string> | null = null;
+            const holder = { path: '' } as MetadataHolder;
+            Object.defineProperty(holder, 'metadata', {
+                enumerable: true,
+                get: () => {
+                    sharedServerEntries = sharedServerEntries || optionEntries('/shared/');
+                    privateEntries = privateEntries || optionEntries('/private/');
+                    const entries = Object.assign(Object.create(null), sharedServerEntries, privateEntries);
+                    normalized.add(entries);
+                    return entries;
+                },
+                set: (entries: Record<string, string>) => {
+                    sharedServerEntries = pickEntries(entries, '/shared/');
+                    privateEntries = pickEntries(entries, '/private/');
+                }
+            });
+            return holder;
+        });
 
     // metadata objects that are already normalized
     const normalized = new WeakSet<object>();
@@ -157,7 +204,7 @@ function setup(server: IMAPServer, mailboxes: boolean) {
      * Returns the stored entries of a mailbox or the server, as an object of lower case entry
      * names (entry names are case-insensitive, RFC 5464 section 3.2) and binary string values
      *
-     * @param {Object} holder Mailbox object or state.server
+     * @param {Object} holder Mailbox object or the server holder
      * @return {Object} Entries, replace them with setEntries instead of changing them
      */
     const getEntries = (holder: MetadataHolder): Record<string, string> => {
@@ -193,7 +240,7 @@ function setup(server: IMAPServer, mailboxes: boolean) {
     /**
      * Returns entries that the server computes instead of storing them
      *
-     * @param {Object} holder Mailbox object or state.server
+     * @param {Object} holder Mailbox object or the server holder
      * @return {Object} Entries, a null value means no value
      */
     const getComputedEntries = (holder: MetadataHolder): Record<string, string | null> => {
@@ -215,7 +262,7 @@ function setup(server: IMAPServer, mailboxes: boolean) {
      */
     const getHolder = (connection: IMAPConnection, parsed: ParsedCommand, data: string, name: string): MetadataHolder | false => {
         if (name === '') {
-            return state.server;
+            return serverHolder();
         }
         if (!state.mailboxes) {
             connection.sendStatus(parsed, data, 'NO', 'Mailbox annotations are not supported, only server annotations');
@@ -366,7 +413,7 @@ function setup(server: IMAPServer, mailboxes: boolean) {
      * (`server.activeConnection`) is not told, and without one (the control API) the read-only server entries can
      * be set too
      *
-     * @param {Object} holder Mailbox object or state.server
+     * @param {Object} holder Mailbox object or the server holder
      * @param {Map} changes Lower case entry name to the new value, null removes the entry
      * @return {Object|null} `{ text, code }` when a change fails, nothing is changed then
      */
@@ -404,19 +451,32 @@ function setup(server: IMAPServer, mailboxes: boolean) {
         }
         setEntries(holder, next);
 
-        if (changed.length) {
-            // RFC 5464 section 4.4.2: unsolicited responses only list the entry names. Section 4.1:
-            // only sessions that used ENABLE METADATA (or METADATA-SERVER) get them
-            server.notify(
-                {
-                    tag: '*',
-                    command: 'METADATA',
-                    attributes: ([mailboxAttribute(holder.path)] as Attribute[]).concat(changed.map(name => ({ type: 'ATOM', value: name })))
-                },
-                false,
-                origin,
-                isMetadataEnabled
-            );
+        // RFC 5464 section 4.4.2: unsolicited responses only list the entry names. Section 4.1: only sessions that
+        // used ENABLE METADATA (or METADATA-SERVER) get them. A shared server entry changes for every account
+        const announce = (names: string[]) => {
+            if (names.length) {
+                server.notify(
+                    {
+                        tag: '*',
+                        command: 'METADATA',
+                        attributes: ([mailboxAttribute(holder.path)] as Attribute[]).concat(names.map(name => ({ type: 'ATOM', value: name })))
+                    },
+                    false,
+                    origin,
+                    isMetadataEnabled
+                );
+            }
+        };
+        if (holder.path) {
+            announce(changed);
+        } else {
+            announce(changed.filter(name => name.startsWith('/private/')));
+            const shared = changed.filter(name => !name.startsWith('/private/'));
+            if (shared.length) {
+                for (const store of server.stores.values()) {
+                    server.withStore(store, () => announce(shared));
+                }
+            }
         }
         return null;
     };
@@ -499,12 +559,12 @@ function setup(server: IMAPServer, mailboxes: boolean) {
     // UTF-8 text, the protocol keeps them as octets
     // control.reset() restores the server annotations of the options, the mailboxes come with their storage
     server.on('reset', () => {
-        state.server = { path: '', metadata: options.metadata };
+        sharedServerEntries = null;
     });
 
     const controlHolder = (path: unknown): MetadataHolder => {
         if (path === '') {
-            return state.server;
+            return serverHolder();
         }
         if (!state.mailboxes) {
             throw storeError('Mailbox annotations need the METADATA plugin, METADATA-SERVER has server annotations only', 'INVALID');

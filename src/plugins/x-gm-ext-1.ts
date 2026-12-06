@@ -85,18 +85,21 @@ const RAW_UNSUPPORTED = ['is', 'has', 'list', 'filename', 'around', 'size', 'old
 export default function xGmExt1Plugin(server: IMAPServer) {
     server.registerCapability('X-GM-EXT-1');
 
-    server['HIGHESTX-GM-MSGID'] = BigInt(server.options['HIGHESTX-GM-MSGID'] || SEED);
+    const seed = BigInt(server.options['HIGHESTX-GM-MSGID'] || SEED);
+    // the X-GM-MSGID counter and the threads of each account (mail store), one account never sees another one's
+    const gmState = () => server.storeState('x-gm-ext-1', () => ({ highest: seed, threads: new Map<string, string>() }));
 
     // set X-GM-MSGID values when message is created / initialized
     server.messageHandlers.push((server: IMAPServer, message: Message, mailbox: Mailbox) => {
         let labels: string[];
 
+        const state = gmState();
         if (!message['X-GM-MSGID']) {
-            server['HIGHESTX-GM-MSGID'] += 1n;
-            message['X-GM-MSGID'] = server['HIGHESTX-GM-MSGID'].toString();
-        } else if (/^\d+$/.test(message['X-GM-MSGID']) && BigInt(message['X-GM-MSGID']) > server['HIGHESTX-GM-MSGID']) {
+            state.highest += 1n;
+            message['X-GM-MSGID'] = state.highest.toString();
+        } else if (/^\d+$/.test(message['X-GM-MSGID']) && BigInt(message['X-GM-MSGID']) > state.highest) {
             // Storage might be shared with another server instance, do not reuse existing values
-            server['HIGHESTX-GM-MSGID'] = BigInt(message['X-GM-MSGID']);
+            state.highest = BigInt(message['X-GM-MSGID']);
         }
 
         // Ensure message has an array of labels
@@ -119,9 +122,9 @@ export default function xGmExt1Plugin(server: IMAPServer) {
     // (RFC 8474 section 5.2) share an X-GM-THRID: the one of the first message of that thread, like Gmail uses the
     // X-GM-MSGID of the first message. This runs after every other message handler, so OBJECTID set the THREADID
     // already, whatever the load order is
-    const gmThreads = new Map<string, string>();
     server.once('pluginsLoaded', () => {
         server.messageHandlers.push((server: IMAPServer, message: Message) => {
+            const gmThreads = gmState().threads;
             const known = message.THREADID && gmThreads.get(message.THREADID);
             if (!message['X-GM-THRID']) {
                 message['X-GM-THRID'] = known || message['X-GM-MSGID'];

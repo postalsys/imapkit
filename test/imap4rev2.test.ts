@@ -329,7 +329,7 @@ describe('IMAP4rev2', () => {
             // "&" is an ordinary character
             assert.match(resp, /^\* LIST \(\\HasNoChildren\) "\/" "A&B"\r$/m);
             assert.match(resp, /^\* STATUS "Ä\/Ö" \(MESSAGES 0\)\r$/m);
-            const storage = Object.keys(ctx.server.folderCache);
+            const storage = Object.keys(ctx.server.store.folderCache);
             assert.ok(storage.includes(encodeMailboxName('Ä/Ö')));
             assert.ok(storage.includes('C&-D'));
             assert.ok(storage.includes('&-BBY-'));

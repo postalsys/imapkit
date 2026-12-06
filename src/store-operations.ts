@@ -249,10 +249,10 @@ function changeFlags(server: IMAPServer, mailbox: Mailbox, messages: Message[], 
  * @throws {Error} with a RFC 5530 `code` (ALREADYEXISTS, CANNOT ...)
  */
 function createMailbox(server: IMAPServer, path: string): Mailbox {
-    const existing = new Set(Object.keys(server.folderCache));
+    const existing = new Set(Object.keys(server.store.folderCache));
     const mailbox = server.createMailbox(path);
     // the superior levels that did not exist are new mailboxes as well, plugins set them up like the target (ACL)
-    const created = Object.keys(server.folderCache)
+    const created = Object.keys(server.store.folderCache)
         .filter(name => !existing.has(name))
         .sort((a, b) => a.length - b.length);
     server.mailboxChanged('create', mailbox.path, { created });
@@ -288,7 +288,7 @@ function deleteMailbox(server: IMAPServer, path: string): void {
  */
 function byeSelected(server: IMAPServer, mailbox: Mailbox, text: string, description: string): void {
     const origin = server.activeConnection;
-    server.connections.forEach(connection => {
+    mailbox.store.sessions.forEach(connection => {
         if (connection !== origin && connection.selectedMailbox === mailbox) {
             connection.bye(text, description);
         }
@@ -391,7 +391,7 @@ function resetUidValidity(
     }
     let uidvalidity = options.uidvalidity;
     if (uidvalidity === undefined) {
-        uidvalidity = Math.max(mailbox.uidvalidity, server.uidvalidityCounter) + 1;
+        uidvalidity = Math.max(mailbox.uidvalidity, server.store.uidvalidityCounter) + 1;
     } else if (!Number.isSafeInteger(uidvalidity) || uidvalidity <= mailbox.uidvalidity || uidvalidity > 0xffffffff) {
         // nz-number of RFC 3501 section 9, a 32-bit value
         throw storeError('UIDVALIDITY must be an integer above ' + mailbox.uidvalidity + ' and below 2^32', 'INVALID');
@@ -430,7 +430,7 @@ function resetUidValidity(
         messages.sort((a, b) => a.uid - b.uid);
     }
     mailbox.uidvalidity = uidvalidity;
-    server.uidvalidityCounter = Math.max(server.uidvalidityCounter, uidvalidity);
+    server.store.uidvalidityCounter = Math.max(server.store.uidvalidityCounter, uidvalidity);
 
     return {
         uidvalidity,
@@ -473,7 +473,7 @@ function unsubscribeMailbox(server: IMAPServer, path: string): boolean {
     if (path.toUpperCase() === 'INBOX') {
         path = 'INBOX';
     }
-    if (!server.subscriptions.delete(path)) {
+    if (!server.store.subscriptions.delete(path)) {
         return false;
     }
     server.mailboxChanged('unsubscribe', path);

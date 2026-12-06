@@ -3,6 +3,7 @@
 
 import { describe, it } from 'node:test';
 import assert from 'node:assert';
+import imapkit from '../src/server.js';
 import { setupServer } from './helpers/index.js';
 import { openSession } from './helpers/session.js';
 import type { IMAPServer, IMAPConnection, IMAPResponse } from '../src/types.js';
@@ -12,11 +13,12 @@ const BOB = 'L1 LOGIN bob bobpass';
 
 const message = (n: number) => 'From: sender@example.com\r\nSubject: message ' + n + '\r\n\r\nBody ' + n + '\r\n';
 
+// bob and eve share the store of testuser (a shared group), ACL decides what they see
 function users() {
     return {
         testuser: { password: 'testpass' },
-        bob: { password: 'bobpass' },
-        eve: { password: 'evepass' }
+        bob: { password: 'bobpass', store: 'testuser' },
+        eve: { password: 'evepass', store: 'testuser' }
     };
 }
 
@@ -964,10 +966,19 @@ describe('ACL options', () => {
         });
     });
 
-    describe('aclOwner', () => {
-        const ctx = setupServer(() => ({ plugins: ['ACL'], users: users(), storage: storage(), aclOwner: 'bob' }));
+    describe('the owner of the store', () => {
+        // bob owns the store, testuser and eve share it
+        const ctx = setupServer(() => ({
+            plugins: ['ACL'],
+            users: { bob: { password: 'bobpass' }, testuser: { password: 'testpass', store: 'bob' }, eve: { password: 'evepass', store: 'bob' } },
+            storage: storage()
+        }));
 
-        it('makes another user the owner', (t, done) => {
+        it('refuses the aclOwner option of ImapKit 5', () => {
+            assert.throws(() => imapkit({ plugins: ['ACL'], aclOwner: 'bob' }), /aclOwner option was removed in ImapKit 6\.0/);
+        });
+
+        it('is the user that owns the store', (t, done) => {
             ctx.run([OWNER, 'A1 MYRIGHTS Neg', 'A2 SELECT Secret', 'ZZ LOGOUT'], resp => {
                 resp = resp.toString('binary');
                 // only "-bob" has negative rights
@@ -993,7 +1004,7 @@ describe('ACL options', () => {
         // user names are unicode strings: the keys of `users`, ACL identifiers in storage and in commands
         const ctx = setupServer(() => ({
             plugins: ['ACL', 'AUTH-PLAIN', 'SASL-IR'],
-            users: Object.assign(users(), { jürgen: { password: 'pässword' } }),
+            users: Object.assign(users(), { jürgen: { password: 'pässword', store: 'testuser' } }),
             storage: { INBOX: {}, '': { folders: { Stored: { acl: { jürgen: 'lr' } }, Granted: {} } } }
         }));
 
