@@ -95,16 +95,16 @@
         "@types/smtp-server": "3.5.13",
         "buffer": "6.0.3",
         "esbuild": "0.28.2",
-        "eslint": "10.14.0",
-        "eslint-config-prettier": "10.1.8",
+        "eslint": "10.16.0",
+        "eslint-config-prettier": "10.1.9",
         "events": "3.3.0",
-        "globals": "17.14.0",
-        "imapflow": "2.10.0",
-        "prettier": "3.9.10",
-        "smtp-server": "3.21.3",
+        "globals": "17.15.0",
+        "imapflow": "2.12.2",
+        "prettier": "3.10.2",
+        "smtp-server": "3.21.9",
         "tsx": "4.23.15",
         "typescript": "6.0.3",
-        "typescript-eslint": "8.72.1"
+        "typescript-eslint": "8.74.0"
     },
     "engines": {
         "node": ">=22.0.0"

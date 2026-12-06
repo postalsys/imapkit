@@ -30,7 +30,7 @@
         "@docusaurus/module-type-aliases": "3.10.2",
         "@docusaurus/tsconfig": "3.10.2",
         "@docusaurus/types": "3.10.2",
-        "@types/react": "^19.3.0",
+        "@types/react": "^19.3.3",
         "typescript": "~6.0.3"
     },
     "browserslist": {
@@ -49,9 +49,11 @@
         "node": ">=20.0"
     },
     "overrides": {
-        "postcss-selector-parser@^6": "^7.1.6",
-        "serialize-javascript": "^7.0.5",
-        "tinypool": "^2.2.0",
-        "uuid@^8": "^11.1.1"
+        "websocket-driver": "0.8.3",
+        "serialize-javascript": "7.1.5",
+        "tinypool": "2.2.0",
+        "sockjs": {
+            "uuid": "11.1.1"
+        }
     }
 }
