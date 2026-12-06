@@ -16,10 +16,10 @@ curl -N 'http://127.0.0.1:8143/v1/events?types=session'
 : connected
 
 event: session
-data: {"type":"open","session":{"session":1,"user":null,"state":"Not Authenticated","mailbox":null,"readOnly":false,"enabled":[],"secure":false,"compressed":false,"remoteAddress":"::ffff:127.0.0.1"}}
+data: {"type":"open","session":{"session":1,"user":null,"store":null,"state":"Not Authenticated","mailbox":null,"readOnly":false,"enabled":[],"secure":false,"compressed":false,"remoteAddress":"::ffff:127.0.0.1"}}
 
 event: session
-data: {"type":"login","session":{"session":1,"user":"testuser","state":"Authenticated","mailbox":null,"readOnly":false,"enabled":[],"secure":false,"compressed":false,"remoteAddress":"::ffff:127.0.0.1"}}
+data: {"type":"login","session":{"session":1,"user":"testuser","store":"testuser","state":"Authenticated","mailbox":null,"readOnly":false,"enabled":[],"secure":false,"compressed":false,"remoteAddress":"::ffff:127.0.0.1"}}
 ```
 
 The stream starts with the comment `: connected` as soon as the server listens for events, so a test can wait for it before it lets the client act. Each event is an `event:` line with the type and a `data:` line with JSON, followed by an empty line. A `: ping` comment every 15 seconds keeps proxies from closing an idle stream. The stream stays open until the client closes it or the server stops, a shutdown (graceful or not) ends it. A graceful shutdown leaves open streams open, and they keep the `imapkit` command running until their clients close them. Events that happen while no stream is open are not kept.
@@ -51,17 +51,17 @@ curl -s 'http://127.0.0.1:8143/v1/events?types=session,foo'
 
 ## Payloads
 
-The data is the JSON form of the [server event](../control-api/events.md): mailboxes are storage names, messages are UIDs and sessions are session numbers (`origin` is `null` for changes of the control and REST APIs). Below is an excerpt from a real run, with an IMAP client that logs in, selects INBOX, runs a NOOP that a script rule answers, creates a mailbox, stores a flag and logs out, followed by REST calls:
+The data is the JSON form of the [server event](../control-api/events.md): mailboxes are storage names, `account` is the user whose mailbox tree changed (see [Accounts](../guides/accounts.md)), messages are UIDs and sessions are session numbers (`origin` is `null` for changes of the control and REST APIs). Below is an excerpt from a real run, with an IMAP client that logs in, selects INBOX, runs a NOOP that a script rule answers, creates a mailbox, stores a flag and logs out, followed by REST calls:
 
 | Type      | Data                                                                                    |
 | --------- | --------------------------------------------------------------------------------------- |
 | `session` | `{ type, session, command? }`, see [session events](../control-api/events.md#session)   |
 | `command` | `{ session, tag, command, status, user }`                                               |
-| `mailbox` | `{ type, path, oldPath, origin }`                                                       |
-| `append`  | `{ path, uids, origin }`                                                                |
-| `expunge` | `{ path, uids, origin }`                                                                |
-| `flags`   | `{ path, messages: [{ uid, flags }], origin }`                                          |
-| `acl`     | `{ path }`                                                                              |
+| `mailbox` | `{ account, type, path, oldPath, origin }`                                              |
+| `append`  | `{ account, path, uids, origin }`                                                       |
+| `expunge` | `{ account, path, uids, origin }`                                                       |
+| `flags`   | `{ account, path, messages: [{ uid, flags }], origin }`                                 |
+| `acl`     | `{ account, path }`                                                                     |
 | `trace`   | `{ session, direction, data, encoding }`, `data` is base64 and `encoding` is `"base64"` |
 | `script`  | `{ rule, event, session, tag, command }`                                                |
 | `reset`   | `{}`                                                                                    |
@@ -69,19 +69,19 @@ The data is the JSON form of the [server event](../control-api/events.md): mailb
 
 ```
 event: acl
-data: {"path":"INBOX"}
+data: {"account":"testuser","path":"INBOX"}
 
 event: session
-data: {"type":"open","session":{"session":2,"user":null,"state":"Not Authenticated","mailbox":null,"readOnly":false,"enabled":[],"secure":false,"compressed":false,"remoteAddress":"::ffff:127.0.0.1"}}
+data: {"type":"open","session":{"session":2,"user":null,"store":null,"state":"Not Authenticated","mailbox":null,"readOnly":false,"enabled":[],"secure":false,"compressed":false,"remoteAddress":"::ffff:127.0.0.1"}}
 
 event: command
 data: {"session":2,"tag":"CHEN1","command":"LOGIN","status":"OK","user":"testuser"}
 
 event: session
-data: {"type":"login","session":{"session":2,"user":"testuser","state":"Authenticated","mailbox":null,"readOnly":false,"enabled":[],"secure":false,"compressed":false,"remoteAddress":"::ffff:127.0.0.1"}}
+data: {"type":"login","session":{"session":2,"user":"testuser","store":"testuser","state":"Authenticated","mailbox":null,"readOnly":false,"enabled":[],"secure":false,"compressed":false,"remoteAddress":"::ffff:127.0.0.1"}}
 
 event: session
-data: {"type":"select","session":{"session":2,"user":"testuser","state":"Selected","mailbox":"INBOX","readOnly":false,"enabled":[],"secure":false,"compressed":false,"remoteAddress":"::ffff:127.0.0.1"}}
+data: {"type":"select","session":{"session":2,"user":"testuser","store":"testuser","state":"Selected","mailbox":"INBOX","readOnly":false,"enabled":[],"secure":false,"compressed":false,"remoteAddress":"::ffff:127.0.0.1"}}
 
 event: command
 data: {"session":2,"tag":"CHEN3","command":"SELECT","status":"OK","user":"testuser"}
@@ -90,22 +90,22 @@ event: script
 data: {"rule":{"on":"command","command":"NOOP","times":1,"send":"$TAG NO Scripted\r\n"},"event":"command","session":2,"tag":"CHEN4","command":"NOOP"}
 
 event: mailbox
-data: {"type":"create","path":"Projects","oldPath":null,"origin":2}
+data: {"account":"testuser","type":"create","path":"Projects","oldPath":null,"origin":2}
 
 event: command
 data: {"session":2,"tag":"CHEN6","command":"UID STORE","status":"OK","user":"testuser"}
 
 event: session
-data: {"type":"close","session":{"session":2,"user":"testuser","state":"Logout","mailbox":"INBOX","readOnly":false,"enabled":[],"secure":false,"compressed":false,"remoteAddress":null}}
+data: {"type":"close","session":{"session":2,"user":"testuser","store":"testuser","state":"Logout","mailbox":"INBOX","readOnly":false,"enabled":[],"secure":false,"compressed":false,"remoteAddress":null}}
 
 event: flags
-data: {"path":"INBOX","messages":[{"uid":105,"flags":["\\Seen"]}],"origin":null}
+data: {"account":"testuser","path":"INBOX","messages":[{"uid":105,"flags":["\\Seen"]}],"origin":null}
 
 event: expunge
-data: {"path":"INBOX","uids":[105],"origin":null}
+data: {"account":"testuser","path":"INBOX","uids":[105],"origin":null}
 
 event: mailbox
-data: {"type":"rename","path":"Done","oldPath":"Projects","origin":null}
+data: {"account":"testuser","type":"rename","path":"Done","oldPath":"Projects","origin":null}
 
 event: reset
 data: {}

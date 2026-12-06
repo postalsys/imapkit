@@ -23,6 +23,18 @@ await server.stop();
 
 The same operations are available over HTTP through the [REST API](../rest-api/overview.md), for test suites that are not written in JavaScript.
 
+## Accounts
+
+The operations on mailboxes and messages work on one [account](../guides/accounts.md), a user's mailbox tree. On a server where every user is on one tree, as above with the default `testuser`, `server.control` works on it directly. With several accounts, take the API of one of them:
+
+```javascript
+const server = imapkit({ users: { alice: { password: 'a' }, bob: { password: 'b' } } });
+server.control.account('alice').addMessage('INBOX', { raw: 'Subject: for alice\r\n\r\nHi!\r\n' });
+server.control.addMessage('INBOX', { raw: '...' }); // throws INVALID: no mail store in scope
+```
+
+The operations about the whole server (users, sessions, script rules, `reset()`, `stats()`) work without an account.
+
 ## Changes look like another session's
 
 The control API changes the shared store the same way an IMAP command from another session would, so the connected sessions learn about it through the normal protocol:

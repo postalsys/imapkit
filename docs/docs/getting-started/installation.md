@@ -75,7 +75,7 @@ Every server has one account until you configure others:
 | ---------- | ---------- | ----------------------------------- |
 | `testuser` | `testpass` | `testtoken`                         |
 
-The `users` option replaces this list, and the [control API](../control-api/users-and-sessions.md) adds users at runtime. All users share the same mailbox tree; see [Authentication](../guides/authentication.md).
+The `users` option replaces this list, and the [control API](../control-api/users-and-sessions.md) adds users at runtime. Every user has a mailbox tree of its own, a copy of the `storage` option; see [Accounts](../guides/accounts.md).
 
 ## Next steps
 

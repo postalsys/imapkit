@@ -3,6 +3,7 @@ import type { DragEvent, KeyboardEvent, MouseEvent, ReactNode } from 'react';
 import clsx from 'clsx';
 import { decodeMailboxName, encodeMailboxName, fileName, formatSize, looksLikeMessage, summarize } from './mail';
 import type { MessageSummary } from './mail';
+import { ACCOUNTS } from './session';
 import type { Control, ImapServer, MailboxInfo, MessageInfo } from './session';
 import styles from './styles.module.css';
 
@@ -231,13 +232,18 @@ function formatDate(date: Date | null, fallback: string): string {
 
 export default function StorageManager(props: {
     server: ImapServer;
+    /** the user whose mailboxes are shown */
+    account: string;
+    onAccount: (user: string) => void;
     folder: string;
     onFolder: (path: string) => void;
     onUpload: (files: File[], target: string) => void;
     notify: (text: string) => void;
 }): ReactNode {
     const { server, folder, onFolder, notify } = props;
-    const control = server.control;
+    // every user has a mailbox tree of its own, the panel shows the one of the chosen account. account() keeps the
+    // same object for a store, a reset builds new stores and so new objects
+    const control = server.control.account(props.account);
     const [version, setVersion] = useState(0);
     const [selection, setSelection] = useState<Set<number>>(new Set());
     const [anchor, setAnchor] = useState<number | null>(null);
@@ -476,6 +482,16 @@ export default function StorageManager(props: {
                             }}
                         />
                         <span className={styles.toolbarGap} />
+                        <label className={styles.accountPicker} title="Every user has a mailbox tree of its own">
+                            Account
+                            <select value={props.account} onChange={event => props.onAccount(event.target.value)}>
+                                {ACCOUNTS.map(account => (
+                                    <option key={account.user} value={account.user}>
+                                        {account.user}
+                                    </option>
+                                ))}
+                            </select>
+                        </label>
                         <button
                             type="button"
                             className={styles.button}
