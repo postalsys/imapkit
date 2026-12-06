@@ -234,9 +234,9 @@ describe('REST API', () => {
         session.close();
         abort.abort();
         assert.deepStrictEqual(received.slice(0, 3), [
-            ['mailbox', { type: 'create', path: 'Events', oldPath: null, origin: null }],
-            ['flags', { path: 'INBOX', messages: [{ uid: 1, flags: ['\\Seen'] }], origin: null }],
-            ['expunge', { path: 'INBOX', uids: [2], origin: null }]
+            ['mailbox', { account: 'testuser', type: 'create', path: 'Events', oldPath: null, origin: null }],
+            ['flags', { account: 'testuser', path: 'INBOX', messages: [{ uid: 1, flags: ['\\Seen'] }], origin: null }],
+            ['expunge', { account: 'testuser', path: 'INBOX', uids: [2], origin: null }]
         ]);
         assert.deepStrictEqual(
             received.slice(3).map(([type, data]) => type + ' ' + (data.type || data.command)),
@@ -263,7 +263,7 @@ describe('REST API', () => {
         session.close();
         abort.abort();
         const received = parse();
-        assert.deepStrictEqual(received[0], ['append', { path: 'INBOX', uids: [3], origin: null }]);
+        assert.deepStrictEqual(received[0], ['append', { account: 'testuser', path: 'INBOX', uids: [3], origin: null }]);
         const traced = received.slice(1).map(([type, data]) => [type, data.direction, data.encoding, Buffer.from(data.data, 'base64').toString().slice(0, 5)]);
         assert.deepStrictEqual(traced, [
             ['trace', 'out', 'base64', '* OK '],
@@ -335,5 +335,75 @@ describe('REST API access', () => {
         const port = (server.restServer!.address() as AddressInfo).port;
         assert.strictEqual((await fetch('http://127.0.0.1:' + port + '/v1/users', { headers: { Authorization: 'Bearer sekret' } })).status, 200);
         await server.stop();
+    });
+});
+
+describe('REST API with several accounts', () => {
+    let server: IMAPServer;
+    let base: string;
+
+    beforeEach(async () => {
+        server = imapkit({
+            storage: storage(),
+            plugins: ['METADATA', 'QUOTA'],
+            users: { alice: { password: 'a' }, bob: { password: 'b' }, carol: { password: 'c', store: 'alice' } },
+            rest: { port: 0 }
+        });
+        await server.start();
+        base = 'http://127.0.0.1:' + (server.restServer!.address() as { port: number }).port;
+    });
+    afterEach(() => server.stop());
+
+    const call = async (method: string, path: string, body?: unknown) => {
+        const init: RequestInit = { method };
+        if (body !== undefined) {
+            init.headers = { 'Content-Type': 'application/json' };
+            init.body = JSON.stringify(body);
+        }
+        const res = await fetch(base + path, init);
+        return { status: res.status, body: (await res.json()) as any };
+    };
+
+    it('lists the accounts', async () => {
+        assert.deepStrictEqual((await call('GET', '/v1/accounts')).body, [
+            { user: 'alice', members: ['carol'], built: false, sessions: 0 },
+            { user: 'bob', members: [], built: false, sessions: 0 }
+        ]);
+    });
+
+    it('serves the mailboxes, messages and plugin data of one account', async () => {
+        assert.strictEqual((await call('POST', '/v1/accounts/alice/mailboxes', { path: 'Only Alice' })).status, 201);
+        const added = await call('POST', '/v1/accounts/bob/mailboxes/INBOX/messages', { raw: 'Subject: bob\r\n\r\nhi' });
+        assert.strictEqual(added.status, 201);
+        const paths = async (user: string) => (await call('GET', '/v1/accounts/' + user + '/mailboxes')).body.map((mailbox: { path: string }) => mailbox.path);
+        assert.ok((await paths('alice')).includes('Only Alice'));
+        assert.ok(!(await paths('bob')).includes('Only Alice'));
+        // carol is on the store of alice
+        assert.ok((await paths('carol')).includes('Only Alice'));
+        const inbox = async (user: string) => (await call('GET', '/v1/accounts/' + user + '/mailboxes/INBOX/messages')).body.length;
+        assert.strictEqual((await inbox('bob')) - (await inbox('alice')), 1);
+        // the /private server annotations of the plugins are per account too
+        assert.strictEqual((await call('PUT', '/v1/accounts/alice/metadata', { '/private/comment': 'mine' })).status, 200);
+        assert.deepStrictEqual((await call('GET', '/v1/accounts/bob/metadata')).body, {});
+        assert.deepStrictEqual((await call('GET', '/v1/accounts/carol/metadata')).body, { '/private/comment': 'mine' });
+        const snapshot = await call('GET', '/v1/accounts/alice/snapshot');
+        assert.ok(snapshot.body[''].folders['Only Alice']);
+    });
+
+    it('answers 400 without an account and 404 for an unknown one', async () => {
+        const unscoped = await call('GET', '/v1/mailboxes');
+        assert.strictEqual(unscoped.status, 400);
+        assert.match(unscoped.body.error.message, /No mail store in scope/);
+        assert.strictEqual((await call('GET', '/v1/accounts/nobody/mailboxes')).status, 404);
+        // the routes about the whole server stay without the prefix
+        assert.strictEqual((await call('GET', '/v1/accounts/alice/users')).status, 404);
+        assert.strictEqual((await call('GET', '/v1/users')).status, 200);
+    });
+
+    it('lists the account routes in the OpenAPI document', async () => {
+        const paths = Object.keys((await call('GET', '/v1/openapi.json')).body.paths);
+        assert.ok(paths.includes('/v1/accounts/{user}/mailboxes/{path}/messages'));
+        assert.ok(paths.includes('/v1/accounts/{user}/quota'));
+        assert.ok(!paths.includes('/v1/accounts/{user}/sessions'));
     });
 });
