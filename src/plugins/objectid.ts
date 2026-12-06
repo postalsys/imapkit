@@ -41,23 +41,27 @@ type IdPrefix = 'F' | 'M' | 'T';
 export default function objectidPlugin(server: IMAPServer) {
     server.registerCapability('OBJECTID');
 
-    // kind (F, M or T) of every value ever used, generated values must not collide with them
-    const used = new Map<string, IdPrefix>();
-    const counters: Record<IdPrefix, number> = { F: 0, M: 0, T: 0 };
-    // current owner of each MAILBOXID, RFC 8474 section 4: never two mailboxes at the same time
-    const mailboxOwners = new Map<string, Mailbox>();
-    // THREADID by EMAILID, RFC 8474 section 5.2: the same EMAILID always has the same THREADID
-    const emailThreads = new Map<string, string>();
-    // THREADID by Message-ID, for threading
-    const messageIdThreads = new Map<string, string>();
+    // the ids of each account (mail store): ids, threads and counters of one account never reveal another one
+    const idState = () =>
+        server.storeState('objectid', () => ({
+            // kind (F, M or T) of every value ever used, generated values must not collide with them
+            used: new Map<string, IdPrefix>(),
+            counters: { F: 0, M: 0, T: 0 } as Record<IdPrefix, number>,
+            // current owner of each MAILBOXID, RFC 8474 section 4: never two mailboxes at the same time
+            mailboxOwners: new Map<string, Mailbox>(),
+            // THREADID by EMAILID, RFC 8474 section 5.2: the same EMAILID always has the same THREADID
+            emailThreads: new Map<string, string>(),
+            // THREADID by Message-ID, for threading
+            messageIdThreads: new Map<string, string>()
+        }));
 
     // RFC 8474 section 8.1: the prefix keeps generated ids from starting with a digit or a dash
     const generate = (prefix: IdPrefix) => {
         let id: string;
         do {
-            id = prefix + ++counters[prefix];
-        } while (used.has(id));
-        used.set(id, prefix);
+            id = prefix + ++idState().counters[prefix];
+        } while (idState().used.has(id));
+        idState().used.set(id, prefix);
         return id;
     };
 
@@ -69,10 +73,10 @@ export default function objectidPlugin(server: IMAPServer) {
 
     // RFC 8474 section 5.2: an id is used for one kind of object only
     const checkUnique = (value: string, prefix: IdPrefix) => {
-        if (used.has(value) && used.get(value) !== prefix) {
+        if (idState().used.has(value) && idState().used.get(value) !== prefix) {
             throw new Error('Object identifier ' + JSON.stringify(value) + ' is already used for another kind of object');
         }
-        used.set(value, prefix);
+        idState().used.set(value, prefix);
     };
 
     /**
@@ -80,12 +84,12 @@ export default function objectidPlugin(server: IMAPServer) {
      * DELETE) is a new mailbox and gets a new id (RFC 8474 section 4)
      */
     const getMailboxId = (mailbox: TrackedMailbox): string => {
-        if (mailbox[ASSIGNED_FOR] === mailbox.uidvalidity && mailboxOwners.get(mailbox.MAILBOXID) === mailbox) {
+        if (mailbox[ASSIGNED_FOR] === mailbox.uidvalidity && idState().mailboxOwners.get(mailbox.MAILBOXID) === mailbox) {
             return mailbox.MAILBOXID;
         }
 
         let id: string;
-        if (mailbox.MAILBOXID && mailbox[ASSIGNED_FOR] === undefined && !mailboxOwners.has(mailbox.MAILBOXID)) {
+        if (mailbox.MAILBOXID && mailbox[ASSIGNED_FOR] === undefined && !idState().mailboxOwners.has(mailbox.MAILBOXID)) {
             // value from storage
             id = mailbox.MAILBOXID;
             checkValue(id, 'MAILBOXID', 'mailbox ' + mailbox.path);
@@ -97,7 +101,7 @@ export default function objectidPlugin(server: IMAPServer) {
 
         mailbox.MAILBOXID = id;
         mailbox[ASSIGNED_FOR] = mailbox.uidvalidity;
-        mailboxOwners.set(id, mailbox);
+        idState().mailboxOwners.set(id, mailbox);
         return id;
     };
 
@@ -106,7 +110,7 @@ export default function objectidPlugin(server: IMAPServer) {
         if (mailbox.flags.indexOf('\\Noselect') >= 0) {
             return;
         }
-        if (mailbox.MAILBOXID && mailbox[ASSIGNED_FOR] === undefined && mailboxOwners.has(mailbox.MAILBOXID)) {
+        if (mailbox.MAILBOXID && mailbox[ASSIGNED_FOR] === undefined && idState().mailboxOwners.has(mailbox.MAILBOXID)) {
             // two mailboxes in storage with the same id
             throw new Error('Duplicate MAILBOXID value ' + JSON.stringify(mailbox.MAILBOXID) + ' in mailbox ' + mailbox.path);
         }
@@ -139,19 +143,19 @@ export default function objectidPlugin(server: IMAPServer) {
             checkUnique(message.THREADID, 'T');
         }
 
-        const threadOfEmail = emailThreads.get(message.EMAILID);
+        const threadOfEmail = idState().emailThreads.get(message.EMAILID);
         if (threadOfEmail && message.THREADID && message.THREADID !== threadOfEmail) {
             throw new Error('Messages with EMAILID ' + JSON.stringify(message.EMAILID) + ' must have the same THREADID');
         }
 
         const ids = getThreadingIds(message.raw);
         message.THREADID = message.THREADID || threadOfEmail || findThread(ids.references) || generate('T');
-        emailThreads.set(message.EMAILID, message.THREADID);
+        idState().emailThreads.set(message.EMAILID, message.THREADID);
 
         // later replies, and later messages with a common parent, join this thread
         [ids.messageId].concat(ids.references).forEach(id => {
-            if (id && !messageIdThreads.has(id)) {
-                messageIdThreads.set(id, message.THREADID);
+            if (id && !idState().messageIdThreads.has(id)) {
+                idState().messageIdThreads.set(id, message.THREADID);
             }
         });
     });
@@ -159,8 +163,8 @@ export default function objectidPlugin(server: IMAPServer) {
     // the nearest known parent decides the thread
     const findThread = (references: string[]) => {
         for (let i = references.length - 1; i >= 0; i--) {
-            if (messageIdThreads.has(references[i])) {
-                return messageIdThreads.get(references[i]);
+            if (idState().messageIdThreads.has(references[i])) {
+                return idState().messageIdThreads.get(references[i]);
             }
         }
         return false;

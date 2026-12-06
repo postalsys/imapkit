@@ -387,8 +387,8 @@ describe('Storage', () => {
             }
         });
 
-        assert.strictEqual(server.storage['INBOX.'].separator, '.');
-        assert.strictEqual(server.storage['#news'].separator, '/');
+        assert.strictEqual(server.store.storage['INBOX.'].separator, '.');
+        assert.strictEqual(server.store.storage['#news'].separator, '/');
         done();
     });
 

@@ -4,8 +4,10 @@ import type { IMAPServer, IMAPConnection } from './server.js';
 import type { ScriptRule } from './script.js';
 import type { OAuthOptions } from './oauth/provider.js';
 import type { ConsentPolicy } from './oauth/policy.js';
+import type { MailStore } from './mail-store.js';
 
 export type { IMAPServer, IMAPConnection };
+export type { MailStore } from './mail-store.js';
 
 /**
  * A value of the parsed command or of a response, as imap-handler parses and compiles it: an
@@ -68,6 +70,8 @@ export interface NotifyEvent {
     filter: ((connection: IMAPConnection) => boolean) | false | null | undefined;
     /** the session whose command caused the change, null for changes from outside (e.g. SMTP) */
     origin: IMAPConnection | null;
+    /** the mail store of the change, only its sessions get the notification */
+    store: MailStore;
     [key: string]: any;
 }
 
@@ -142,6 +146,8 @@ export type MessageRange = [number, Message][];
 export interface Mailbox {
     path: string;
     namespace: string;
+    /** the mail store of the mailbox (not enumerable, copies and snapshots leave it out) */
+    store: MailStore;
     uid: number;
     uidvalidity: number;
     uidnext: number;
@@ -153,7 +159,7 @@ export interface Mailbox {
     knownFlags?: string[] | undefined;
     folders?: Record<string, Mailbox> | undefined;
     separator?: string | undefined;
-    /** an accessor of `server.subscriptions`, see server.trackSubscription() */
+    /** an accessor of the subscriptions of its store (`store.subscriptions`), see server.trackSubscription() */
     subscribed?: boolean | undefined;
     [key: string]: any;
 }
@@ -211,7 +217,7 @@ export interface StorageNamespace extends StorageMailbox {
     type?: NamespaceType | undefined;
 }
 
-/** A namespace in `server.storage`, with every key set by the server */
+/** A namespace in `store.storage`, with every key set by the server */
 export interface Namespace {
     separator: string;
     type: NamespaceType;
@@ -219,7 +225,7 @@ export interface Namespace {
     [key: string]: any;
 }
 
-/** `server.storage`: the namespaces by prefix, and INBOX, which is a mailbox of its own */
+/** `store.storage`: the namespaces by prefix, and INBOX, which is a mailbox of its own */
 export type ServerStorage = { INBOX: Mailbox } & Record<string, Namespace>;
 
 /** Mailbox counters of `server.getStatus()` */
@@ -243,12 +249,19 @@ export interface UserData {
               accessToken?: string | undefined;
           }
         | undefined;
+    /**
+     * the user whose mail store this user shares (a shared group, ACL decides what each member sees). Without it the
+     * user has a store of its own
+     */
+    store?: string | undefined;
+    /** the mailbox tree of the user's own store, instead of a copy of the `storage` option */
+    storage?: Record<string, StorageNamespace> | undefined;
     [key: string]: any;
 }
 
 /** Options of `imapkit(options)` */
 export interface IMAPServerOptions {
-    /** the mailbox tree, keyed by namespace */
+    /** the mailbox tree, keyed by namespace. Every user gets a copy of it as its own store, see `users` */
     storage?: Record<string, StorageNamespace> | undefined;
     /** plugin names (`"IDLE"`, `"LITERAL+"`, ...) or plugin functions */
     plugins?: (string | Plugin)[] | string | Plugin | undefined;

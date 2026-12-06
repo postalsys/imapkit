@@ -22,7 +22,7 @@ export default function appendlimitPlugin(server: IMAPServer) {
     }
 
     const hasOwnLimit = (mailbox: Mailbox) => Object.hasOwn(mailbox, 'appendLimit');
-    const hasMailboxLimits = () => Object.values(server.folderCache).some(hasOwnLimit);
+    const hasMailboxLimits = () => Object.values(server.store.folderCache).some(hasOwnLimit);
 
     /**
      * @param {Object} mailbox Mailbox object

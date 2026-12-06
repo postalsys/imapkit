@@ -47,31 +47,60 @@ const DEFAULT_ROOT = 'User quota';
  * Additional STATUS items:
  * - DELETED, DELETED-STORAGE
  */
-export default function quotaPlugin(server: IMAPServer) {
-    const config = server.options.quota || {};
-    const root: { name: string; soft: boolean; limits: Limits } = {
-        name: typeof config.root === 'string' ? config.root : DEFAULT_ROOT,
-        soft: !!config.soft,
-        limits: {}
-    };
-
-    // the limits of the quota option, control.reset() restores them
-    const initialLimits: Limits = {};
+/**
+ * Checks the limits of the quota option or of a user
+ *
+ * @param {Object} config `{ STORAGE, MESSAGE, MAILBOX }`, a missing or null resource has no limit
+ * @param {String} what Name of the setting for the error message
+ * @return {Object} the limits
+ */
+function parseLimits(config: Record<string, any>, what: string): Limits {
+    if (!config || typeof config !== 'object') {
+        throw new Error(what + ' must be an object of limits');
+    }
+    const limits: Limits = {};
     RESOURCES.forEach(resource => {
         if (config[resource] === undefined || config[resource] === null) {
             return;
         }
         const limit = Number(config[resource]);
         if (!Number.isSafeInteger(limit) || limit < 0) {
-            throw new Error('Invalid quota limit for ' + resource + ': ' + JSON.stringify(config[resource]));
+            throw new Error('Invalid quota limit for ' + resource + (what === 'quota' ? '' : ' in ' + what) + ': ' + JSON.stringify(config[resource]));
         }
-        initialLimits[resource] = limit;
+        limits[resource] = limit;
     });
-    const restoreLimits = () => {
-        root.limits = Object.assign({}, initialLimits);
+    return limits;
+}
+
+export default function quotaPlugin(server: IMAPServer) {
+    const config = server.options.quota || {};
+
+    // the limits of the quota option, every account starts with them unless `users[name].quota` has its own
+    const initialLimits = parseLimits(config, 'quota');
+    Object.keys(server.users).forEach(name => {
+        if (server.users[name].quota !== undefined) {
+            parseLimits(server.users[name].quota, 'users[' + JSON.stringify(name) + '].quota');
+        }
+    });
+
+    // Each account (mail store) has its own quota root with its own limits, SETQUOTA changes the limits of one
+    // account. A new store, also after control.reset(), starts from the limits of the options
+    const storeLimits = () =>
+        server.storeState('quota', () => {
+            const own = server.getUser(server.store.user);
+            const limits = own && own.quota !== undefined ? parseLimits(own.quota, 'users[' + JSON.stringify(server.store.user) + '].quota') : initialLimits;
+            return { limits: Object.assign({}, limits) };
+        });
+    const root: { name: string; soft: boolean; limits: Limits } = {
+        name: typeof config.root === 'string' ? config.root : DEFAULT_ROOT,
+        soft: !!config.soft,
+        get limits() {
+            return storeLimits().limits;
+        },
+        set limits(limits: Limits) {
+            storeLimits().limits = limits;
+        }
     };
-    restoreLimits();
-    server.on('reset', restoreLimits);
 
     // RFC 9208 sections 3.1.1 and 5: every supported resource is advertised, SETQUOTA needs QUOTASET
     server.registerCapability('QUOTA');
@@ -89,8 +118,8 @@ export default function quotaPlugin(server: IMAPServer) {
 
     const getUsage = () => {
         const usage: { MESSAGE: number; MAILBOX: number; bytes: number; STORAGE?: number } = { MESSAGE: 0, MAILBOX: 0, bytes: 0 };
-        Object.keys(server.folderCache).forEach(path => {
-            const mailbox = server.folderCache[path];
+        Object.keys(server.store.folderCache).forEach(path => {
+            const mailbox = server.store.folderCache[path];
             if (!isSelectable(mailbox) || !inRoot(mailbox)) {
                 return;
             }

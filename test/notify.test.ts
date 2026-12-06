@@ -600,7 +600,7 @@ describe('NOTIFY with other extensions', () => {
     describe('ACL', () => {
         const ctx = setupServer(() => ({
             plugins: ['NOTIFY', 'ACL'],
-            users: { testuser: { password: 'testpass' }, bob: { password: 'bobpass' } },
+            users: { testuser: { password: 'testpass' }, bob: { password: 'bobpass', store: 'testuser' } },
             storage: {
                 INBOX: {},
                 '': {

@@ -43,9 +43,8 @@ export default function loginCommand(connection: IMAPConnection, parsed: ParsedC
         return callback();
     }
 
-    connection.state = 'Authenticated';
-    // the authenticated user, for plugins that tell users apart (e.g. ACL)
-    connection.username = parsed.attributes[0].value;
+    // the authenticated user, for plugins that tell users apart (e.g. ACL), and its mail store
+    connection.authenticated(parsed.attributes[0].value);
 
     connection.send(
         {

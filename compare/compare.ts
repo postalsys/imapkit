@@ -464,11 +464,11 @@ function collectSeed(storage: Storage): Seed {
     const warnings: string[] = [];
     const folders: SeedFolder[] = [];
 
-    Object.keys(server.folderCache as Record<string, Mailbox>)
+    Object.keys(server.store.folderCache as Record<string, Mailbox>)
         .sort((a, b) => a.split('/').length - b.split('/').length || a.localeCompare(b))
         .forEach(folderPath => {
-            const mailbox: Mailbox = server.folderCache[folderPath];
-            const namespace: StorageNamespace = server.storage[mailbox.namespace];
+            const mailbox: Mailbox = server.store.folderCache[folderPath];
+            const namespace: StorageNamespace = server.store.storage[mailbox.namespace];
             if (mailbox.namespace !== 'INBOX' && (namespace.type !== 'personal' || namespace.separator !== '/')) {
                 warnings.push(`Skipping "${folderPath}": only personal namespaces with "/" as separator are seeded to Dovecot`);
                 return;

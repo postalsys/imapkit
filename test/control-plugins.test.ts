@@ -49,7 +49,7 @@ describe('control API: ACL', () => {
         ctx.server.on('acl', mailbox => events.push(mailbox.path));
         ctx.server.control.setAcl('Shared', 'other', 'lrs');
         assert.deepStrictEqual(events, ['Shared']);
-        ctx.server.control.addUser('other', { password: 'pass' });
+        ctx.server.control.addUser('other', { password: 'pass', store: 'testuser' });
         const open = await new Promise<string>(resolve => {
             import('../src/mock-client.js').then(({ default: mockClient }) =>
                 mockClient((ctx.server.address() as AddressInfo).port, 'localhost', ['A1 LOGIN other pass', 'A2 MYRIGHTS Shared', 'A3 LOGOUT'], false, resp =>
