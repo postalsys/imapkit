@@ -173,7 +173,7 @@ const ACTIONS: (keyof ScriptRule)[] = ['mutate', 'literals', 'defer', 'send', 'b
 const DEFAULT_CHUNK_DELAY = 10;
 
 // matchers that list accepted values, kept as Sets so that matching an event allocates nothing
-const SET_MATCHERS = ['command', 'description', 'session', 'state', 'user', 'mailbox'] as const;
+const SET_MATCHERS = ['command', 'description', 'session', 'state', 'mailbox'] as const;
 type SetMatcher = (typeof SET_MATCHERS)[number];
 
 interface Entry extends ScriptHandle {
@@ -181,7 +181,7 @@ interface Entry extends ScriptHandle {
     hits: number;
     match: RegExp | null;
     sets: Partial<Record<SetMatcher, Set<string | number>>>;
-    /** the `user` matcher when it has `*` or `?` patterns, the sets have plain names */
+    /** the `user` matcher, plain names and `*` or `?` patterns */
     userPattern: RegExp | null;
 }
 
@@ -439,19 +439,13 @@ export class ServerScript {
                 sets[key] = new Set(key === 'command' ? values.map(value => String(value).toUpperCase()) : values);
             }
         }
-        // user names with * or ? are patterns
-        const users = copy.user === undefined ? [] : ([] as string[]).concat(copy.user);
-        let pattern: RegExp | null = null;
-        if (users.some(user => /[*?]/.test(String(user)))) {
-            pattern = userPattern(users.map(String));
-            delete sets.user;
-        }
         const entry: Entry = {
             id: ++this.ruleCounter,
             rule: copy,
             match,
             sets,
-            userPattern: pattern,
+            // user names, with * and ? as patterns
+            userPattern: copy.user === undefined ? null : userPattern(([] as string[]).concat(copy.user)),
             matched: 0,
             hits: 0,
             remove: () => this.setEntries(this.entries.filter(item => item !== entry))

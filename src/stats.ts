@@ -13,7 +13,7 @@ interface StatsReport {
     logins: number;
     commands: { total: number; OK: number; NO: number; BAD: number };
     bytes: { in: number; out: number };
-    /** milliseconds from reading a command to sending its tagged response, the percentiles are bucket upper bounds */
+    /** milliseconds from the start of a command to its tagged response, the percentiles are bucket upper bounds */
     latency: { count: number; avg: number; max: number; p50: number; p95: number; p99: number };
 }
 

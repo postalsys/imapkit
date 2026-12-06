@@ -188,7 +188,10 @@ export function consentPage(data: { request: PendingRequest; users: PageUser[]; 
     // a server with many users (a load test) lists a few, the others are typed: the datalist offers matching names as
     // the user types, without any script
     const many = users.length > LISTED_USERS;
-    const listed = many ? users.filter(user => user.name === selected).concat(users.filter(user => user.name !== selected).slice(0, LISTED_USERS - 1)) : users;
+    // the chosen user first, then the others up to the limit
+    const chosen = users.filter(user => user.name === selected);
+    const others = users.filter(user => user.name !== selected).slice(0, LISTED_USERS - chosen.length);
+    const listed = many ? chosen.concat(others) : users;
     const other = many
         ? '<label class="acct other">Other account <input type="text" name="otherUser" list="all-users" autocomplete="off" placeholder="Type a user name"></label>' +
           '<datalist id="all-users">' +
@@ -199,7 +202,7 @@ export function consentPage(data: { request: PendingRequest; users: PageUser[]; 
           '</datalist><p class="muted small">' +
           users.length.toLocaleString('en-US') +
           ' users, the first ' +
-          (listed.length - (selected ? 1 : 0) || listed.length) +
+          others.length +
           ' are listed. A typed name wins over the choice above.</p>'
         : '';
     const accounts = listed.length

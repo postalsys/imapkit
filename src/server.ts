@@ -19,7 +19,7 @@ import { REMOVED_SESSION_TIMEOUT, storeError, expungeMessages, notifyFlagChanges
 import { Control, checkUserOAuth } from './control.js';
 import { MailStore, storeSettingError } from './mail-store.js';
 import { Stats } from './stats.js';
-import { expandUserTemplate, uidvalidityOffset, userMatches } from './users.js';
+import { expandUserTemplate, uidvalidityOffset, userPattern } from './users.js';
 import { resolveQuirks } from './quirks.js';
 import { validateStorage } from './storage-schema.js';
 import { createRestServer } from './rest.js';
@@ -245,6 +245,8 @@ class IMAPServer extends Stream {
     declare stores: Map<string, MailStore>;
     /** counters of the whole server, see src/stats.ts and control.stats() */
     declare stats: Stats;
+    /** the debugUser option compiled, see IMAPConnection#isDebugging() */
+    declare debugUserPattern: RegExp | null;
     /** the store that withStore() put in scope, see the `store` getter */
     declare storeScope: MailStore | null;
     /** `(server, store)` functions that run when a store is built, before its mailboxes are indexed */
@@ -352,6 +354,7 @@ class IMAPServer extends Stream {
         this.storeScope = null;
         this.mailStoreHandlers = [];
         this.stats = new Stats();
+        this.debugUserPattern = this.options.debugUser ? userPattern(([] as string[]).concat(this.options.debugUser)) : null;
         this.sessionCounter = 0;
         // rules that make the server misbehave on purpose, from the script option or server.script.add(), and the rules
         // of the quirk presets after them
@@ -410,8 +413,8 @@ class IMAPServer extends Stream {
         if (this.options.uidvalidity !== undefined && this.options.uidvalidity !== 'perAccount' && this.options.uidvalidity !== 'same') {
             throw new Error('uidvalidity must be "perAccount" or "same", got ' + JSON.stringify(this.options.uidvalidity));
         }
-        // a typo in an OAuth consent policy or a store setting fails here
-        for (const name of Object.keys(this.users)) {
+        // a typo in an OAuth consent policy or a store setting fails here. Generated users have nothing to check
+        for (const name of Object.keys(this.options.users || {})) {
             const user = this.users[name];
             checkUserStore(this.users, name);
             checkLimit(user.maxConnections, 'users[' + JSON.stringify(name) + '].maxConnections');
@@ -2098,6 +2101,8 @@ class IMAPConnection {
     declare username: string | false | undefined;
     /** the mail store of the authenticated user, null before login */
     declare store: MailStore | null;
+    /** true when the user of the session matches the debugUser option, see isDebugging() */
+    declare _debugging: boolean | undefined;
     declare selectedMailbox: Mailbox | false | undefined;
     declare readOnly: boolean | undefined;
     /** messages that are \Recent in this session, while a mailbox is selected */
@@ -2606,15 +2611,18 @@ class IMAPConnection {
      * Logs the session in as a user (LOGIN and the AUTHENTICATE mechanisms) whose credentials were checked: the
      * session moves to the Authenticated state and to the mail store of the user, whose notifications it gets from
      * now on. A user that has as many sessions as its connection limit (`users[name].maxConnections`, else the
-     * `maxConnections` option) is refused, the caller answers NO [LIMIT] (RFC 5530 section 3)
+     * `maxConnections` option) is refused with NO [LIMIT] (RFC 5530 section 3), the session stays Not Authenticated
      *
      * @param {String} user User name
-     * @return {Boolean} false if the connection limit of the user is reached
+     * @param {Object} parsed Login command, for the NO response
+     * @param {String} data Raw command
+     * @param {String} description Description of a NO response for output handlers
+     * @return {Boolean} false if the login was refused, the NO is sent already
      */
-    authenticated(user: string): boolean {
+    authenticated(user: string, parsed: ParsedCommand, data: string, description: string): boolean {
         const store = this.server.getStore(user);
-        const data = this.server.getUser(user);
-        const limit = (data && data.maxConnections) || this.server.options.maxConnections;
+        const account = this.server.getUser(user);
+        const limit = (account && account.maxConnections) || this.server.options.maxConnections;
         if (limit) {
             let count = 0;
             for (const session of store.sessions) {
@@ -2623,6 +2631,7 @@ class IMAPConnection {
                 }
             }
             if (count >= limit) {
+                this.sendStatus(parsed, data, 'NO', 'Too many simultaneous connections for this user', 'LIMIT', description);
                 return false;
             }
         }
@@ -2632,19 +2641,9 @@ class IMAPConnection {
         store.sessions.add(this);
         this.server.stats.logins++;
         store.stats.logins++;
-        store.stats.connections++;
+        // the debugUser option is checked once per login, not for every line of traffic
+        this._debugging = !!this.server.debugUserPattern && this.server.debugUserPattern.test(user);
         return true;
-    }
-
-    /**
-     * Refuses a login over the connection limit of the user, see authenticated()
-     *
-     * @param {Object} parsed Login command
-     * @param {String} data Raw command
-     * @param {String} description Description of the response for output handlers
-     */
-    refuseLimit(parsed: ParsedCommand, data: string, description: string): void {
-        this.sendStatus(parsed, data, 'NO', 'Too many simultaneous connections for this user', 'LIMIT', description);
     }
 
     /**
@@ -2665,17 +2664,14 @@ class IMAPConnection {
      * @return {Boolean} true to write the traffic
      */
     isDebugging(): boolean {
-        const filter = this.options.debugUser;
-        if (!this.options.debug || !filter) {
-            return !!this.options.debug;
-        }
-        return !!this.username && userMatches(filter, this.username);
+        return !!this.options.debug && (!this.server.debugUserPattern || !!this._debugging);
     }
 
     /**
      * Leaves the store of the session, on logout and UNAUTHENTICATE
      */
     leaveStore(): void {
+        this._debugging = false;
         if (this.store) {
             this.store.sessions.delete(this);
             this.store = null;
@@ -2761,7 +2757,7 @@ class IMAPConnection {
 
         if (chunk && chunk.length) {
             this.trace('in', chunk);
-            if (this.options.debugUser && this.isDebugging()) {
+            if (this.server.debugUserPattern && this.isDebugging()) {
                 console.log('RECV: %s', chunk.toString('binary').replace(/\r?\n$/, ''));
             }
         }
@@ -4373,25 +4369,6 @@ function binarySource(raw: unknown): string {
 }
 
 /**
- * Turns the message sources of a mailbox from storage and of its folders into binary strings, in place. A
- * message given as a string or a Uint8Array becomes a string, one given as an object keeps its other keys
- *
- * @param {Object} mailbox Mailbox or namespace from storage
- */
-/**
- * Checks the `store` and `storage` settings of a user and prepares its storage like the `storage` option
- *
- * @param {Object} users Users by name
- * @param {String} name User to check
- * @throws {Error} for a store that names an unknown user or a member of another group, or a broken storage
- */
-/**
- * Checks a connection limit setting
- *
- * @param {*} value The setting, undefined for no limit
- * @param {String} what Name of the setting for the error message
- */
-/**
  * Adds an offset to the UIDVALIDITY of every mailbox of a storage copy (`uidvalidity: 'perAccount'`), within the
  * 32-bit range of RFC 3501 (nz-number)
  *
@@ -4412,12 +4389,25 @@ function offsetUidvalidity(storage: Record<string, StorageMailbox>, offset: numb
     });
 }
 
+/**
+ * Checks a connection limit setting
+ *
+ * @param {*} value The setting, undefined for no limit
+ * @param {String} what Name of the setting for the error message
+ */
 function checkLimit(value: unknown, what: string): void {
     if (value !== undefined && (!Number.isSafeInteger(value) || (value as number) < 1)) {
         throw new Error(what + ' must be a positive whole number, got ' + JSON.stringify(value));
     }
 }
 
+/**
+ * Checks the `store` and `storage` settings of a user and prepares its storage like the `storage` option
+ *
+ * @param {Object} users Users by name
+ * @param {String} name User to check
+ * @throws {Error} for a store that names an unknown user or a member of another group, or a broken storage
+ */
 function checkUserStore(users: Record<string, UserData>, name: string): void {
     const user = users[name];
     if (!user || typeof user !== 'object') {
@@ -4455,6 +4445,12 @@ function prepareStorage(storage: Record<string, StorageNamespace>): Record<strin
     return copy;
 }
 
+/**
+ * Turns the message sources of a mailbox from storage and of its folders into binary strings, in place. A
+ * message given as a string or a Uint8Array becomes a string, one given as an object keeps its other keys
+ *
+ * @param {Object} mailbox Mailbox or namespace from storage
+ */
 function prepareSources(mailbox: StorageMailbox): void {
     if (!mailbox || typeof mailbox !== 'object') {
         return;

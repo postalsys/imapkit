@@ -1691,7 +1691,8 @@ class OAuthProvider {
             ]
         ];
         for (const [name, fn, method, path, summary, handler] of operations) {
-            control.register(name, fn, [{ method, path, summary, handler }]);
+            // the OAuth provider is one for the whole server, its routes have no account variant
+            control.register(name, fn, [{ method, path, summary, handler, scope: 'server' }]);
         }
     }
 }
