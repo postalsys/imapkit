@@ -3,7 +3,7 @@ import type { DragEvent, KeyboardEvent, MouseEvent, ReactNode } from 'react';
 import clsx from 'clsx';
 import { decodeMailboxName, encodeMailboxName, fileName, formatSize, looksLikeMessage, summarize } from './mail';
 import type { MessageSummary } from './mail';
-import { ACCOUNTS } from './session';
+import { USERS } from './session';
 import type { Control, ImapServer, MailboxInfo, MessageInfo } from './session';
 import styles from './styles.module.css';
 
@@ -268,18 +268,20 @@ export default function StorageManager(props: {
         }
     }, [current, folder, onFolder]);
 
+    // another folder or another account: nothing of the old list stays selected
     useEffect(() => {
         setSelection(new Set());
         setAnchor(null);
         setForm(null);
-    }, [folder]);
+    }, [folder, props.account]);
 
     const rows: Row[] = useMemo(() => {
         if (!current?.selectable) {
             return [];
         }
         return control.listMessages(current.path).map(message => {
-            const key = current.uidvalidity + '/' + current.path + '/' + message.uid;
+            // the accounts have the same UIDVALIDITY values, the account keeps their messages apart
+            const key = props.account + '/' + current.uidvalidity + '/' + current.path + '/' + message.uid;
             let summary = summaries.current.get(key);
             if (!summary) {
                 summary = summarize(control.getMessage(current.path, message.uid).raw as Uint8Array);
@@ -287,7 +289,7 @@ export default function StorageManager(props: {
             }
             return { ...message, summary };
         });
-    }, [control, current, version, changes]);
+    }, [control, current, version, changes, props.account]);
 
     // messages removed elsewhere leave the selection
     const selected = rows.filter(row => selection.has(row.uid));
@@ -485,9 +487,9 @@ export default function StorageManager(props: {
                         <label className={styles.accountPicker} title="Every user has a mailbox tree of its own">
                             Account
                             <select value={props.account} onChange={event => props.onAccount(event.target.value)}>
-                                {ACCOUNTS.map(account => (
-                                    <option key={account.user} value={account.user}>
-                                        {account.user}
+                                {Object.keys(USERS).map(user => (
+                                    <option key={user} value={user}>
+                                        {user}
                                     </option>
                                 ))}
                             </select>
@@ -693,7 +695,15 @@ export default function StorageManager(props: {
                     </p>
                 </div>
 
-                {single && <MessagePreview key={path + '/' + single.uid} control={control} path={path} row={single} onClose={() => setSelection(new Set())} />}
+                {single && (
+                    <MessagePreview
+                        key={props.account + '/' + path + '/' + single.uid}
+                        control={control}
+                        path={path}
+                        row={single}
+                        onClose={() => setSelection(new Set())}
+                    />
+                )}
             </div>
         </div>
     );
