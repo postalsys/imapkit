@@ -11,15 +11,11 @@ export const USERS: Record<string, { password: string; xoauth2: { accessToken: s
 export const SECOND_USER = 'alice';
 
 /**
- * The key of a message in the caches of the storage tab. The accounts are copies of one storage and have the same
- * UIDVALIDITY values, so the account is part of the key, or one account would show the messages of another
+ * The LOGIN command of a user, for the hints of the terminal and the help
  *
- * @param account User whose mailboxes are shown
- * @param uidvalidity UIDVALIDITY of the mailbox
- * @param path Storage name of the mailbox
- * @param uid UID of the message
- * @return the key
+ * @param user User name of USERS
+ * @return the command, without a tag
  */
-export function messageKey(account: string, uidvalidity: number, path: string, uid: number): string {
-    return [account, uidvalidity, path, uid].join('/');
+export function loginCommand(user: string): string {
+    return 'LOGIN ' + user + ' ' + USERS[user].password;
 }

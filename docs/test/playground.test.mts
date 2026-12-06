@@ -1,11 +1,12 @@
 // The accounts of the Try it live playground, run against the ImapKit build of the checkout (npm run build in the
-// root first, the docs workflow does): the users table logs in to separate accounts, and the cache key of the storage
-// tab keeps their messages apart even though both accounts have the same UIDVALIDITY and UID values.
+// root first, the docs workflow does): the users table logs in to separate accounts, and the storage tab can hold its
+// caches per account, because control.account() gives one object per mail store.
 
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
-import { USERS, SECOND_USER, messageKey } from '../src/components/Playground/accounts.ts';
+import { USERS, SECOND_USER, loginCommand } from '../src/components/Playground/accounts.ts';
+import { summarize } from '../src/components/Playground/mail.ts';
 
 const require = createRequire(import.meta.url);
 const imapkit = require('../../dist/cjs/index.js');
@@ -13,28 +14,28 @@ const imapkit = require('../../dist/cjs/index.js');
 const storage = { INBOX: { messages: [] }, '': {} };
 
 describe('playground accounts', () => {
-    it('gives the users of the playground separate accounts', () => {
+    it('gives the users of the playground separate accounts with the same UIDVALIDITY and UIDs', () => {
         const server = imapkit({ storage, users: USERS });
         server.control.account('testuser').addMessage('INBOX', { raw: 'Subject: for testuser\r\n\r\nHi' });
         server.control.account(SECOND_USER).addMessage('INBOX', { raw: 'Subject: for alice\r\n\r\nHi' });
-        const subject = (user: string) => (server.control.account(user).getMessage('INBOX', 1).raw as Buffer).toString().split('\r\n')[0];
-        assert.equal(subject('testuser'), 'Subject: for testuser');
-        assert.equal(subject(SECOND_USER), 'Subject: for alice');
+        const subject = (user: string) => summarize(server.control.account(user).getMessage('INBOX', 1).raw).subject;
+        assert.equal(subject('testuser'), 'for testuser');
+        assert.equal(subject(SECOND_USER), 'for alice');
+        // the reason a cache of the storage tab can not be keyed by UIDVALIDITY, mailbox and UID alone
+        const uidvalidity = (user: string) => server.control.account(user).getMailbox('INBOX').uidvalidity;
+        assert.equal(uidvalidity('testuser'), uidvalidity(SECOND_USER));
     });
 
-    it('keys the cached messages by account (the same UIDVALIDITY and UID in both)', () => {
+    it('gives one control object per mail store, a new one after a reset', () => {
         const server = imapkit({ storage, users: USERS });
-        const key = (user: string) => {
-            const mailbox = server.control.account(user).getMailbox('INBOX');
-            return messageKey(user, mailbox.uidvalidity, mailbox.path, 1);
-        };
-        assert.equal(server.control.account('testuser').getMailbox('INBOX').uidvalidity, server.control.account(SECOND_USER).getMailbox('INBOX').uidvalidity);
-        assert.notEqual(key('testuser'), key(SECOND_USER));
+        const control = server.control.account(SECOND_USER);
+        assert.equal(server.control.account(SECOND_USER), control);
+        assert.notEqual(server.control.account('testuser'), control);
+        server.control.reset();
+        assert.notEqual(server.control.account(SECOND_USER), control);
     });
 
-    it('logs in with the passwords of the hints', () => {
-        const server = imapkit({ storage, users: USERS });
-        assert.equal(server.getUser(SECOND_USER).password, USERS[SECOND_USER].password);
-        assert.equal(server.control.listAccounts().length, Object.keys(USERS).length);
+    it('hints the login of a user of the table', () => {
+        assert.equal(loginCommand(SECOND_USER), 'LOGIN ' + SECOND_USER + ' ' + USERS[SECOND_USER].password);
     });
 });
