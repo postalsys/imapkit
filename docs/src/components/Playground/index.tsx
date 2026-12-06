@@ -4,7 +4,7 @@ import clsx from 'clsx';
 import Link from '@docusaurus/Link';
 import useBaseUrl from '@docusaurus/useBaseUrl';
 import { ALL_EXTENSIONS, CONFLICTS, GROUPS, PRESETS, RECOMMENDED, impliedBy, labelOf } from './catalog';
-import { ACCOUNTS, COMMANDS, TerminalSession } from './session';
+import { COMMANDS, SECOND_USER, TerminalSession, USERS } from './session';
 import type { ImapKitFactory, ImapServer } from './session';
 import { APPEND_COMMAND, STORAGE } from './storage';
 import StorageManager, { hasFiles, treeOrder, uploadFiles, useServerChanges } from './StorageManager';
@@ -86,7 +86,7 @@ function suggestionsFor(session: TerminalSession, loaded: Set<string>): Suggesti
             add('STARTTLS', 'Turn on encryption first');
         }
         add('LOGIN testuser testpass', 'Log in as the test user');
-        add('LOGIN alice alicepass', 'Log in to another account, it has mailboxes of its own');
+        add('LOGIN ' + SECOND_USER + ' ' + USERS[SECOND_USER].password, 'Log in to another account, it has mailboxes of its own');
         add('CAPABILITY', 'What does the server support?');
         if (loaded.has('AUTH-PLAIN')) {
             add('AUTHENTICATE PLAIN AHRlc3R1c2VyAHRlc3RwYXNz', 'SASL PLAIN with an initial response');
@@ -190,7 +190,16 @@ export default function Playground(): ReactNode {
     // the folder of the storage tab, where uploads go
     const [folder, setFolder] = useState('INBOX');
     // the account the mail storage tab shows, it follows the terminal that logged in last
-    const [account, setAccount] = useState(ACCOUNTS[0].user);
+    const [account, setAccount] = useState('testuser');
+    // the storage tab shows another account from its INBOX, chosen in its picker or by a login in a terminal
+    const accountRef = useRef('testuser');
+    const chooseAccount = useCallback((user: string) => {
+        if (accountRef.current !== user) {
+            accountRef.current = user;
+            setAccount(user);
+            setFolder('INBOX');
+        }
+    }, []);
     const [fileDrag, setFileDrag] = useState(false);
     const dragDepth = useRef(0);
     const [, setTick] = useState(0);
@@ -230,9 +239,7 @@ export default function Playground(): ReactNode {
                 created = factory({
                     plugins: next.extensions,
                     storage: STORAGE,
-                    users: Object.fromEntries(
-                        ACCOUNTS.map(({ user, password }) => [user, { password, xoauth2: { accessToken: user === 'testuser' ? 'testtoken' : user + 'token' } }])
-                    )
+                    users: USERS
                 });
             } catch (err) {
                 setServer(null);
@@ -244,7 +251,7 @@ export default function Playground(): ReactNode {
             created.on('session', event => {
                 sessionsRef.current.find(session => session.server === created && session.number === event.session.session)?.update(event.session);
                 if (event.type === 'login' && event.session.store) {
-                    setAccount(event.session.store);
+                    chooseAccount(event.session.store);
                 }
             });
             serverRef.current = created;
@@ -462,10 +469,7 @@ export default function Playground(): ReactNode {
                             <StorageManager
                                 server={server}
                                 account={account}
-                                onAccount={user => {
-                                    setAccount(user);
-                                    setFolder('INBOX');
-                                }}
+                                onAccount={chooseAccount}
                                 folder={folder}
                                 onFolder={setFolder}
                                 onUpload={upload}
@@ -1006,8 +1010,8 @@ function HelpContent(props: { server: ImapServer | null; account: string; onOpen
                     <code>LOGIN testuser testpass</code>
                 </p>
                 <p>
-                    <code>LOGIN alice alicepass</code> logs in to a second account. Every user has a mailbox tree of its own, a change in one never reaches the
-                    other.
+                    <code>{'LOGIN ' + SECOND_USER + ' ' + USERS[SECOND_USER].password}</code> logs in to a second account. Every user has a mailbox tree of its
+                    own, a change in one never reaches the other.
                 </p>
             </section>
             <section>
