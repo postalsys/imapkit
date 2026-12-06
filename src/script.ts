@@ -1,5 +1,6 @@
 import type { IMAPConnection, IMAPServer } from './server.js';
 import { seededRandom } from './random.js';
+import { uidvalidityOffset, userPattern } from './users.js';
 import { MAX_NUMBER } from './numbers.js';
 import type { Attribute, IMAPResponse, ParsedCommand, Transport } from './types.js';
 
@@ -55,7 +56,8 @@ export interface ScriptRule {
     description?: string | string[] | undefined;
     /** connection number or numbers, 1 for the first connection */
     session?: number | number[] | undefined;
-    user?: string | undefined;
+    /** the logged in user: a name, names, or patterns with `*` and `?` (`"user1*"`), to fault some accounts only */
+    user?: string | string[] | undefined;
     state?: string | string[] | undefined;
     /** path of the selected mailbox */
     mailbox?: string | undefined;
@@ -179,6 +181,8 @@ interface Entry extends ScriptHandle {
     hits: number;
     match: RegExp | null;
     sets: Partial<Record<SetMatcher, Set<string | number>>>;
+    /** the `user` matcher when it has `*` or `?` patterns, the sets have plain names */
+    userPattern: RegExp | null;
 }
 
 /**
@@ -221,6 +225,9 @@ function validateRule(rule: ScriptRule): RegExp | null {
     }
     if (rule.on === 'quiet' && !(Number.isInteger(rule.quietFor) && (rule.quietFor as number) > 0)) {
         throw new TypeError('A quiet rule needs "quietFor", a positive number of milliseconds');
+    }
+    if (rule.user !== undefined && !([] as unknown[]).concat(rule.user).every(user => typeof user === 'string' && user)) {
+        throw new TypeError('Script rule option "user" must be a user name or pattern, or a list of them');
     }
     if (rule.chance !== undefined && !(typeof rule.chance === 'number' && rule.chance >= 0 && rule.chance <= 1)) {
         throw new TypeError('Script rule option "chance" must be a number from 0 to 1');
@@ -311,6 +318,9 @@ export class ServerScript {
     declare ruleCounter: number;
     /** random numbers for `chance`, seeded with the `scriptSeed` option */
     declare random: () => number;
+    /** random numbers of each user, seeded with the `scriptSeed` option and the user name, see randomFor() */
+    declare userRandom: Map<string, () => number>;
+    declare seed: number;
     /** the events that rules watch, so that an event nobody watches costs one lookup */
     declare watched: Set<ScriptEvent>;
 
@@ -320,7 +330,9 @@ export class ServerScript {
         this.ruleCounter = 0;
         const seed = server.options.scriptSeed;
         const seedRandom = () => {
-            this.random = seededRandom(typeof seed === 'number' ? seed : Math.floor(Math.random() * MAX_NUMBER));
+            this.seed = typeof seed === 'number' ? seed : Math.floor(Math.random() * MAX_NUMBER);
+            this.random = seededRandom(this.seed);
+            this.userRandom = new Map();
         };
         seedRandom();
         // control.reset() starts the same random sequence again
@@ -427,11 +439,19 @@ export class ServerScript {
                 sets[key] = new Set(key === 'command' ? values.map(value => String(value).toUpperCase()) : values);
             }
         }
+        // user names with * or ? are patterns
+        const users = copy.user === undefined ? [] : ([] as string[]).concat(copy.user);
+        let pattern: RegExp | null = null;
+        if (users.some(user => /[*?]/.test(String(user)))) {
+            pattern = userPattern(users.map(String));
+            delete sets.user;
+        }
         const entry: Entry = {
             id: ++this.ruleCounter,
             rule: copy,
             match,
             sets,
+            userPattern: pattern,
             matched: 0,
             hits: 0,
             remove: () => this.setEntries(this.entries.filter(item => item !== entry))
@@ -456,7 +476,7 @@ export class ServerScript {
             if (entry.matched < (rule.nth || 1) || (rule.times !== undefined && entry.hits >= rule.times)) {
                 continue;
             }
-            if (rule.chance !== undefined && this.random() >= rule.chance) {
+            if (rule.chance !== undefined && this.randomFor(context.user)() >= rule.chance) {
                 continue;
             }
             entry.hits++;
@@ -464,6 +484,26 @@ export class ServerScript {
             return rule;
         }
         return null;
+    }
+
+    /**
+     * Returns the random numbers for `chance` of an event: a logged in user has a sequence of its own, seeded with
+     * `scriptSeed` and the user name, so the same accounts get the same faults on every run whatever order the
+     * sessions of a load test run in. Events before login use the sequence of the server
+     *
+     * @param {String|null} user Logged in user
+     * @return {Function} random number generator
+     */
+    randomFor(user: string | null): () => number {
+        if (!user) {
+            return this.random;
+        }
+        let random = this.userRandom.get(user);
+        if (!random) {
+            random = seededRandom((this.seed ^ uidvalidityOffset(user)) >>> 0);
+            this.userRandom.set(user, random);
+        }
+        return random;
     }
 
     private matches(entry: Entry, context: ScriptContext): boolean {
@@ -474,6 +514,9 @@ export class ServerScript {
             if (set && (value === null || value === undefined || !set.has(value))) {
                 return false;
             }
+        }
+        if (entry.userPattern && (!context.user || !entry.userPattern.test(context.user))) {
+            return false;
         }
         if (rule.tag !== undefined && (context.tag === null || (rule.tag instanceof RegExp ? !rule.tag.test(context.tag) : rule.tag !== context.tag))) {
             return false;

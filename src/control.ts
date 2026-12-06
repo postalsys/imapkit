@@ -24,6 +24,7 @@ import {
 import type { FlagMode, UidValidityOptions } from './store-operations.js';
 import { checkOutcome } from './oauth/policy.js';
 import { storeSettingError } from './mail-store.js';
+import { Stats } from './stats.js';
 import type { MailStore } from './mail-store.js';
 import type { ConsentPolicy } from './oauth/policy.js';
 import type { IMAPConnection, IMAPServer, Mailbox, Message, StorageMailbox, StorageNamespace, UserData } from './types.js';
@@ -700,6 +701,24 @@ class Control {
     }
 
     /**
+     * Returns the load test counters: connections, logins, commands by result, bytes in and out and command latency
+     * (milliseconds from reading a command to its tagged response, percentiles as bucket upper bounds), for the whole
+     * server and for every account that was used
+     *
+     * @param {Object} [options] `{ accounts }`, false leaves out the list of accounts
+     * @return {Object} `{ sessions, ...counters, accounts: [{ user, sessions, ...counters }] }`
+     */
+    stats(options: { accounts?: boolean | undefined } = {}): Record<string, unknown> {
+        const result: Record<string, unknown> = { sessions: this.server.connections.size, ...this.server.stats.report() };
+        if (options.accounts !== false) {
+            result.accounts = [...this.server.stores.values()]
+                .sort((a, b) => (a.user < b.user ? -1 : a.user > b.user ? 1 : 0))
+                .map(store => Object.assign({ user: store.user, sessions: store.sessions.size }, store.stats.report()));
+        }
+        return result;
+    }
+
+    /**
      * Returns the control API for the mail store of one user: every operation of the returned object works on that
      * store (`control.account('alice').addMessage('INBOX', ...)`). A server with several stores needs it for the
      * operations on mailboxes and messages, a server where every user is on one store does not
@@ -884,6 +903,7 @@ class Control {
         this.run(() => {
             this.server.loadUsers();
             this.server.loadStorage();
+            this.server.stats = new Stats();
             this.server.emit('reset');
         });
     }

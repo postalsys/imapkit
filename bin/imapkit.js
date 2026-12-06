@@ -45,6 +45,7 @@ const { values: argv, positionals } = parseArgs({
         'users-file': { type: 'string' },
         'max-connections': { type: 'string' },
         uidvalidity: { type: 'string' },
+        'debug-user': { type: 'string', multiple: true },
         // a flag that also takes a version: --corpus, --corpus=latest, --corpus=v1.0.2
         corpus: { type: 'boolean' },
         'corpus-filter': { type: 'string', multiple: true },
@@ -97,6 +98,7 @@ const userPattern = argv['user-pattern'] || process.env.IMAPKIT_USER_PATTERN;
 const usersFile = argv['users-file'] || process.env.IMAPKIT_USERS_FILE;
 const maxConnections = argv['max-connections'] || process.env.IMAPKIT_MAX_CONNECTIONS;
 const uidvalidity = argv.uidvalidity || process.env.IMAPKIT_UIDVALIDITY;
+const debugUsers = listOption(argv['debug-user'] || process.env.IMAPKIT_DEBUG_USER);
 const pluginsList = listOption(argv.plugin || process.env.IMAPKIT_PLUGINS).map(plugin => plugin.toUpperCase());
 const secure = isTrue(argv.secure || process.env.IMAPKIT_SECURE);
 const debug = isTrue(argv.debug || process.env.IMAPKIT_DEBUG);
@@ -180,6 +182,11 @@ if (argv.help) {
     if (maxConnections !== undefined) {
         config.maxConnections = Number(maxConnections);
     }
+    if (debugUsers.length) {
+        // --debug-user turns on --debug for the sessions of matching users
+        config.debug = true;
+        config.debugUser = debugUsers;
+    }
     if (uidvalidity !== undefined) {
         // --uidvalidity=per-account or perAccount
         config.uidvalidity = /^per-?account$/i.test(uidvalidity) ? 'perAccount' : uidvalidity;
@@ -238,6 +245,18 @@ if (argv.help) {
             }
             if (loadedCorpus) {
                 corpusSummary(loadedCorpus).forEach(line => console.log(line));
+                if (accounts.length > 50) {
+                    // every account gets a copy of the message objects (the sources are shared), built on first login
+                    const messages = server.control
+                        .account(accounts[0].user)
+                        .listMailboxes()
+                        .reduce((sum, mailbox) => sum + mailbox.messages, 0);
+                    console.warn(
+                        'Warning: %s accounts with a copy of the corpus each, up to %s messages in memory once every account logged in',
+                        accounts.length,
+                        (messages * accounts.length).toLocaleString('en-US')
+                    );
+                }
             }
             if (server.tlsServer) {
                 console.log('ImapKit listening for TLS connections on port %s', server.tlsServer.address().port);

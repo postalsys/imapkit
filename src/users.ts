@@ -206,4 +206,31 @@ function uidvalidityOffset(name: string): number {
     return (hash % 999999999) + 1;
 }
 
-export { expandUserTemplate, parseUserPattern, parseUsers, uidvalidityOffset };
+/**
+ * Checks a user name against a name or a pattern with `*` (any run of characters) and `?` (one character)
+ *
+ * @param {String|Array} patterns Name, pattern or a list of them
+ * @param {String} user User name
+ * @return {Boolean} true if any of them matches
+ */
+function userMatches(patterns: string | string[], user: string): boolean {
+    return ([] as string[]).concat(patterns).some(pattern => userPattern([pattern]).test(user));
+}
+
+/**
+ * Turns user name patterns into one expression, `*` is any run of characters and `?` one character
+ *
+ * @param {Array} patterns Names and patterns
+ * @return {RegExp} expression that matches a whole user name
+ */
+function userPattern(patterns: string[]): RegExp {
+    const sources = patterns.map(pattern =>
+        pattern
+            .split('')
+            .map(char => (char === '*' ? '.*' : char === '?' ? '.' : char.replace(/[\\^$.|+()[\]{}]/g, '\\$&')))
+            .join('')
+    );
+    return new RegExp('^(?:' + sources.join('|') + ')$', 'su');
+}
+
+export { expandUserTemplate, parseUserPattern, parseUsers, uidvalidityOffset, userMatches, userPattern };
