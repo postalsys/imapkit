@@ -437,7 +437,9 @@ describe('control API snapshot', () => {
 });
 
 describe('control API reset', () => {
-    const ctx = setupServer(() => ({ storage: storage() }));
+    // messages without an internaldate get the time the storage is loaded, a fixed clock keeps reset() from giving them
+    // another second
+    const ctx = setupServer(() => ({ storage: storage(), now: new Date('2026-06-01T12:00:00Z') }));
     const open = useSessions(ctx);
 
     it('restores the storage and users and disconnects every session', async () => {
