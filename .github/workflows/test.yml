@@ -68,7 +68,7 @@ jobs:
               if: ${{ matrix.node == '24' }}
               run: npm run test:coverage
             # 1,000 accounts, 2,000 sessions and SMTP inflow: prints time, memory and command counters. It fails on
-            # failed commands, and on a budget once BUDGET in test/bench/accounts.ts holds the measured baseline
+            # failed commands and when it is over the time or heap budget in test/bench/accounts.ts
             - name: Benchmark many accounts
               if: ${{ matrix.node == '24' }}
               run: npm run bench

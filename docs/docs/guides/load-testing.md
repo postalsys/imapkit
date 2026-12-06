@@ -134,4 +134,4 @@ Input lines start with `RECV:` and responses with `SEND:`.
 
 ## Benchmark
 
-`npm run bench` in a checkout of ImapKit runs `test/bench/accounts.ts`: 1,000 accounts and 2,000 in-memory sessions, half of them in IDLE and the others fetching, storing flags, searching and asking for STATUS, while 200 messages arrive over SMTP for random accounts. It prints one JSON line with the time, the heap and the counters, and fails when a command fails. `BENCH_ACCOUNTS`, `BENCH_SESSIONS`, `BENCH_ROUNDS` and `BENCH_SMTP` change its size. The CI runs it on Node.js 24.
+`npm run bench` in a checkout of ImapKit runs `test/bench/accounts.ts`: 1,000 accounts and 2,000 in-memory sessions, half of them in IDLE and the others fetching, storing flags, searching and asking for STATUS, while 200 messages arrive over SMTP for random accounts. It prints one JSON line with the time, the heap and the counters, and fails when a command fails, and with `BENCH_BUDGET=1` (as in CI) when it takes longer or uses more heap than the budget in the script. `BENCH_ACCOUNTS`, `BENCH_SESSIONS`, `BENCH_ROUNDS` and `BENCH_SMTP` change its size. The CI runs it on Node.js 24.
