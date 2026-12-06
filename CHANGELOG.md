@@ -11,15 +11,11 @@
 ### Features
 
 * a mail store per account ([2db0dd8](https://github.com/postalsys/imapkit/commit/2db0dd89a65302c0e766e50ec22e103fb8ed58d4))
-* generated users, users files, connection limits (6.0 step 5) ([7722f9d](https://github.com/postalsys/imapkit/commit/7722f9d008a7bba89e5f82b0de74ef3c511cb203))
 * generated users, users files, connection limits and UIDVALIDITY per account ([d75da92](https://github.com/postalsys/imapkit/commit/d75da92072eba4a869cc605ba0ca969faffcd5ae))
-* load test helpers (6.0 step 8) ([b5bfd27](https://github.com/postalsys/imapkit/commit/b5bfd27e6f7bd5cc9c9fe6e8819d6498f40f87f8))
 * load test helpers: stats, script rules per user, debug per user ([d1b0c5e](https://github.com/postalsys/imapkit/commit/d1b0c5e83c22a11ba0d5e554b6480028ca7ff86a))
 * require Node.js 22, drop deep imports and xoauth2.sessionTimeout ([43315ec](https://github.com/postalsys/imapkit/commit/43315ec42e1beeed8f633853968d807d4e95476f))
-* REST routes of an account (6.0 step 7) ([73e1031](https://github.com/postalsys/imapkit/commit/73e10319693a17773f47dcbf4e997932081e9be8))
 * REST routes of an account and the account of events ([5e51f5b](https://github.com/postalsys/imapkit/commit/5e51f5b33cbc7b3ba639562bbc3842c43bef0d75))
 * SMTP delivers to the account that logged in ([9fd04c8](https://github.com/postalsys/imapkit/commit/9fd04c8cf9ba09a44cd268175641040975e4b52e))
-* SMTP delivers to the account that logged in (6.0 step 6) ([849ac65](https://github.com/postalsys/imapkit/commit/849ac65344e6f20b6a04a98313cc6f3a5c119707))
 
 ## [5.6.0](https://github.com/postalsys/imapkit/compare/v5.5.0...v5.6.0) (2026-11-30)
 
