@@ -3,7 +3,10 @@ import type { DragEvent, KeyboardEvent, MouseEvent, ReactNode } from 'react';
 import clsx from 'clsx';
 import { decodeMailboxName, encodeMailboxName, fileName, formatSize, looksLikeMessage, summarize } from './mail';
 import type { MessageSummary } from './mail';
-import { USERS } from './session';
+import { USERS } from './accounts';
+
+// numbers the mail stores the panel has shown, the preview of a message of another store is a new component
+let storeCounter = 0;
 import type { Control, ImapServer, MailboxInfo, MessageInfo } from './session';
 import styles from './styles.module.css';
 
@@ -253,8 +256,11 @@ export default function StorageManager(props: {
     const listRef = useRef<HTMLDivElement>(null);
     // the row the arrow keys move from
     const cursor = useRef<number | null>(null);
-    // summaries of message sources, a stored message never changes
-    const summaries = useRef(new Map<string, MessageSummary>());
+    // summaries of message sources, a stored message never changes. The cache belongs to the mail store of the account
+    // (control.account() gives one object per store, a reset or a new server another), so the UIDVALIDITY values that
+    // the accounts share never mix their messages
+    const summaries = useMemo(() => new Map<string, MessageSummary>(), [control]);
+    const storeId = useMemo(() => ++storeCounter, [control]);
 
     const changes = useServerChanges(server);
 
@@ -268,28 +274,27 @@ export default function StorageManager(props: {
         }
     }, [current, folder, onFolder]);
 
-    // another folder or another account: nothing of the old list stays selected
+    // another folder, account or server: nothing of the old list stays selected
     useEffect(() => {
         setSelection(new Set());
         setAnchor(null);
         setForm(null);
-    }, [folder, props.account]);
+    }, [folder, control]);
 
     const rows: Row[] = useMemo(() => {
         if (!current?.selectable) {
             return [];
         }
         return control.listMessages(current.path).map(message => {
-            // the accounts have the same UIDVALIDITY values, the account keeps their messages apart
-            const key = props.account + '/' + current.uidvalidity + '/' + current.path + '/' + message.uid;
-            let summary = summaries.current.get(key);
+            const key = current.uidvalidity + '/' + current.path + '/' + message.uid;
+            let summary = summaries.get(key);
             if (!summary) {
                 summary = summarize(control.getMessage(current.path, message.uid).raw as Uint8Array);
-                summaries.current.set(key, summary);
+                summaries.set(key, summary);
             }
             return { ...message, summary };
         });
-    }, [control, current, version, changes, props.account]);
+    }, [control, summaries, current, version, changes]);
 
     // messages removed elsewhere leave the selection
     const selected = rows.filter(row => selection.has(row.uid));
@@ -523,7 +528,6 @@ export default function StorageManager(props: {
                             title="Restore the sample mailboxes. Open sessions get BYE"
                             onConfirm={() => {
                                 if (run(() => control.reset())) {
-                                    summaries.current.clear();
                                     onFolder('INBOX');
                                     notify('Storage restored. Sessions got BYE, press Enter in a terminal to reconnect');
                                 }
@@ -697,7 +701,7 @@ export default function StorageManager(props: {
 
                 {single && (
                     <MessagePreview
-                        key={props.account + '/' + path + '/' + single.uid}
+                        key={storeId + '/' + path + '/' + single.uid}
                         control={control}
                         path={path}
                         row={single}
