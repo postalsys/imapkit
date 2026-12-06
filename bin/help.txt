@@ -62,6 +62,20 @@ Usage: imapkit [OPTS]
   --script-seed=<number>   Seed of the random script rules (chance), so a
                            run can be repeated
 
+Accounts (every user has a mailbox tree of its own, a copy of the storage):
+  --users=<count>          Generates this many users for load tests,
+                           user1/pass1, user2/pass2 ... (see --user-pattern)
+  --user-pattern=<pattern> Pattern of the generated users, {n} is the number:
+                           user{n}:pass{n}, or user{n}:pass{n}:token{n} with
+                           an XOAUTH2 access token
+  --users-file=<path>      Reads users from a CSV file (user,password and an
+                           optional access token per line) or a .json file
+                           in the shape of the users option
+  --max-connections=<n>    The most sessions a user can have logged in at
+                           once, a login over it gets NO [LIMIT]
+  --uidvalidity=per-account
+                           Gives every account other UIDVALIDITY values
+
 The options can also be set with environment variables: IMAPKIT_PORT,
 IMAPKIT_SECURE, IMAPKIT_DEBUG, IMAPKIT_STORAGE, IMAPKIT_MAILDIR,
 IMAPKIT_CONFIG, IMAPKIT_SCRIPT, IMAPKIT_PLUGINS (comma separated),
@@ -69,6 +83,8 @@ IMAPKIT_TLS_PORT, IMAPKIT_SMTPPORT, IMAPKIT_REST_PORT,
 IMAPKIT_REST_HOST, IMAPKIT_REST_TOKEN, IMAPKIT_OAUTH_PORT,
 IMAPKIT_OAUTH_HOST, IMAPKIT_OAUTH_CONSENT, IMAPKIT_OAUTH_SECURE,
 IMAPKIT_OAUTH_ISSUER, IMAPKIT_QUIRKS, IMAPKIT_SCRIPT_SEED,
+IMAPKIT_USERS, IMAPKIT_USER_PATTERN, IMAPKIT_USERS_FILE,
+IMAPKIT_MAX_CONNECTIONS, IMAPKIT_UIDVALIDITY,
 IMAPKIT_CORPUS (true or a version), IMAPKIT_CORPUS_FILTER,
 IMAPKIT_CORPUS_MUTATIONS and IMAPKIT_CACHE_DIR.
 

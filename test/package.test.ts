@@ -51,6 +51,7 @@ describe('Built package', { skip: !built && 'run npm run build first' }, () => {
         // a module with only named exports loads as the exports object
         assert.equal(typeof require(packageName + '/lib/maildir').loadMaildir, 'function');
         assert.equal(typeof require(packageName + '/lib/corpus').loadCorpus, 'function');
+        assert.equal(typeof require(packageName + '/lib/users-file').loadUsersFile, 'function');
         // 6.0 removed the deep imports of the hoodiecrow layout
         for (const removed of ['/lib/server', '/lib/plugins/idle', '/lib/mailbox-name', '/lib/command-states.js']) {
             // Node says ERR_PACKAGE_PATH_NOT_EXPORTED, Bun and Deno that the module is not found
