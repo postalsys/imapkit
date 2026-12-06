@@ -100,24 +100,30 @@ const sessionNumber = (origin: IMAPConnection | null | undefined) => (origin ? o
 function eventData(type: string, args: any[]): unknown {
     switch (type) {
         case 'mailbox': {
-            const { type: change, path, oldPath, origin } = args[0];
-            return { type: change, path, oldPath, origin: sessionNumber(origin) };
+            const { type: change, path, oldPath, origin, account } = args[0];
+            return { account, type: change, path, oldPath, origin: sessionNumber(origin) };
         }
         case 'append':
         case 'expunge':
-            return { path: (args[0] as Mailbox).path, uids: (args[1] as Message[]).map(message => message.uid), origin: sessionNumber(args[2]) };
+            return {
+                account: (args[0] as Mailbox).store.user,
+                path: (args[0] as Mailbox).path,
+                uids: (args[1] as Message[]).map(message => message.uid),
+                origin: sessionNumber(args[2])
+            };
         case 'trace': {
             const { session, direction, data } = args[0];
             return { session, direction, data: Buffer.from(data).toString('base64'), encoding: 'base64' };
         }
         case 'flags':
             return {
+                account: (args[0] as Mailbox).store.user,
                 path: (args[0] as Mailbox).path,
                 messages: (args[1] as Message[]).map(message => ({ uid: message.uid, flags: message.flags.slice() })),
                 origin: sessionNumber(args[2])
             };
         case 'acl':
-            return { path: (args[0] as Mailbox).path };
+            return { account: (args[0] as Mailbox).store.user, path: (args[0] as Mailbox).path };
         default:
             // session, command and script events are plain data already, reset has none
             return args[0] || {};
@@ -150,6 +156,38 @@ function eventStream(server: IMAPServer, types: string[], streams: Set<http.Serv
             listeners.forEach(({ type, listener }) => server.removeListener(type, listener));
         });
     };
+}
+
+// routes about the whole server, the others are about the mailboxes of one account (mail store)
+const SERVER_ROUTES = /^\/v1\/(reset|shutdown|sessions|events|users|script|oauth|openapi\.json|accounts)(\/|$)/;
+
+/**
+ * Makes the account routes: every route about mailboxes, messages and the data of an account again under
+ * `/v1/accounts/{user}`, run on the store of that user. A server with several accounts needs them, the routes without
+ * the prefix answer 400 there because no store is in scope. Also `GET /v1/accounts`, the list of accounts
+ *
+ * @param {Object} server IMAP server
+ * @param {Array} routes Routes of the server and of the plugins
+ * @return {Array} the account routes
+ */
+function accountRoutes(server: IMAPServer, routes: Route[]): Route[] {
+    const scoped: Route[] = routes
+        .filter(route => !SERVER_ROUTES.test(route.path))
+        .map(route => ({
+            method: route.method,
+            path: '/v1/accounts/{user}' + route.path.slice('/v1'.length),
+            summary: route.summary + ', of one account',
+            handler: request => server.withStore(server.getStore(request.params.user), () => route.handler(request))
+        }));
+    return [
+        {
+            method: 'GET',
+            path: '/v1/accounts',
+            summary: 'Accounts: every mail store by the user that owns it, with the users that share it',
+            handler: () => server.control.listAccounts()
+        },
+        ...scoped
+    ];
 }
 
 /**
@@ -398,6 +436,7 @@ function getRoutes(server: IMAPServer, streams: Set<http.ServerResponse> = new S
     ];
     // the operations of plugins (ACL, METADATA, QUOTA)
     routes.push(...control.routes);
+    routes.push(...accountRoutes(server, routes));
     routes.push({ method: 'GET', path: '/v1/openapi.json', summary: 'This API as an OpenAPI document', handler: () => openApi(routes) });
     return routes;
 }

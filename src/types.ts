@@ -83,6 +83,8 @@ export interface MailboxChangeEvent {
     oldPath: string | null;
     mailbox: Mailbox | null;
     origin: IMAPConnection | null;
+    /** the user that owns the mail store of the change */
+    account: string;
     /** "create": every mailbox the change created, superior hierarchy levels first */
     created?: string[] | undefined;
 }

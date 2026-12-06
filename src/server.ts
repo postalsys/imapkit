@@ -539,8 +539,10 @@ class IMAPServer extends Stream {
     get store(): MailStore {
         const store = this.storeScope || (this.activeConnection && this.activeConnection.store) || this.soleStore();
         if (!store) {
-            throw new Error(
-                'No mail store in scope: the server has several accounts, use server.getStore(user), server.withStore(store, fn) or server.control.account(user)'
+            // INVALID: the REST API answers 400, the routes of an account are under /v1/accounts/{user}
+            throw storeError(
+                'No mail store in scope: the server has several accounts, use server.getStore(user), server.withStore(store, fn), server.control.account(user) or the /v1/accounts/{user} routes of the REST API',
+                'INVALID'
             );
         }
         return store;
@@ -958,7 +960,10 @@ class IMAPServer extends Stream {
         path: string,
         details?: { oldPath?: string | undefined; mailbox?: Mailbox | undefined; created?: string[] | undefined }
     ): void {
-        const event: MailboxChangeEvent = Object.assign({ type, path, oldPath: null, mailbox: null }, details, { origin: this.activeConnection });
+        const event: MailboxChangeEvent = Object.assign({ type, path, oldPath: null, mailbox: null }, details, {
+            origin: this.activeConnection,
+            account: this.store.user
+        });
         this.emit('mailbox', event);
     }
 
