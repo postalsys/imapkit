@@ -53,6 +53,7 @@
         "prepare": "npm run build && (git rev-parse --git-dir >/dev/null 2>&1 && git config core.hooksPath .githooks || true)",
         "test": "npm run lint && npm run build && npm run test:unit",
         "test:unit": "node --import tsx --test test/*.test.ts",
+        "bench": "node --import tsx test/bench/accounts.ts",
         "test:coverage": "node --import tsx --test --experimental-test-coverage --test-coverage-include='src/**' --test-coverage-exclude='src/cert.ts' --test-coverage-lines=94 test/*.test.ts",
         "test:bun": "bun test --timeout 60000 test/",
         "test:deno": "deno test --no-check --sloppy-imports --allow-all test/",
