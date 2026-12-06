@@ -86,6 +86,43 @@ describe('Browser bundle', { skip: !fs.existsSync(bundle) && 'run npm run build 
         assert.equal(server.connections.size, 0);
     });
 
+    // the Try it live page runs two accounts on one server and shows them with control.account()
+    it('keeps the mailboxes of two accounts apart, like the Try it live page', async () => {
+        const server = imapkit({
+            storage: { INBOX: { messages: ['Subject: hello\r\n\r\nHi\r\n'] }, '': {} },
+            users: { testuser: { password: 'testpass' }, alice: { password: 'alicepass' } }
+        });
+        const logins: string[] = [];
+        server.on('session', (event: any) => event.type === 'login' && logins.push(event.session.store));
+        const client = server.connect();
+        const commands = ['A1 LOGIN alice alicepass', 'A2 CREATE Alice', 'A3 SELECT INBOX', 'A4 STORE 1 +FLAGS (\\Deleted)', 'A5 EXPUNGE', 'A6 LOGOUT'];
+        await new Promise<void>((resolve, reject) => {
+            let next = 0;
+            client.on('data', (chunk: Uint8Array) => {
+                if (/^(\* OK ImapKit|A\d+ )/m.test(new TextDecoder().decode(chunk)) && next < commands.length) {
+                    client.write(commands[next++] + '\r\n');
+                }
+            });
+            client.on('error', reject);
+            client.on('close', () => resolve());
+        });
+        assert.deepEqual([...logins], ['alice']);
+        // arrays of the vm context have their own prototypes, the JSON form compares as plain data
+        const paths = (user: string) =>
+            JSON.parse(
+                JSON.stringify(
+                    server.control
+                        .account(user)
+                        .listMailboxes()
+                        .map((mailbox: any) => mailbox.path)
+                )
+            );
+        assert.deepEqual(paths('alice'), ['Alice', 'INBOX']);
+        assert.deepEqual(paths('testuser'), ['INBOX']);
+        assert.equal(server.control.account('alice').listMessages('INBOX').length, 0);
+        assert.equal(server.control.account('testuser').listMessages('INBOX').length, 1);
+    });
+
     it('turns on the encryption of a plaintext in-memory connection with STARTTLS', async () => {
         const server = imapkit({ plugins: ['STARTTLS', 'LOGINDISABLED'] });
         const client = server.connect({ secure: false });

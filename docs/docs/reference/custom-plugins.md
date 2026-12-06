@@ -228,25 +228,31 @@ The architecture notes in [CLAUDE.md](https://github.com/postalsys/imapkit/blob/
 | `summary` | one line for the OpenAPI document at `GET /v1/openapi.json`                                                   |
 | `handler` | `({ params, query, body })` returns the JSON response body, or `{ status, body }` for a status other than 200 |
 
+## Data per account
+
+Every user has a mail store of its own (see [Accounts](../guides/accounts.md)). Data that a plugin keeps about mailboxes or messages belongs to one store: keep it on the mailbox and message objects, or with `server.storeState(key, init)`, which returns the data of the store in scope and creates it with `init()` the first time. A closure or a property of `server` would be shared by every account. `mailbox.store` is the store of a mailbox, `server.mailStoreHandlers` (`(server, store) => void`) run when a store is built.
+
 ## The connection object
 
 The `IMAPConnection` members plugins use most:
 
-| Member                                               | What it is                                                                                                                             |
-| ---------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
-| `server`                                             | the `IMAPServer`                                                                                                                       |
-| `state`                                              | `'Not Authenticated'`, `'Authenticated'`, `'Selected'` or `'Logout'`                                                                   |
-| `username`                                           | the logged in user                                                                                                                     |
-| `selectedMailbox`, `readOnly`                        | the selected mailbox object, and whether it was opened read-only                                                                       |
-| `sessionNumber`                                      | 1 for the first connection the server accepted                                                                                         |
-| `send()`, `sendStatus()`, `write()`, `end()`         | output, see [the handler contract](#the-handler-contract)                                                                              |
-| `inputHandler`                                       | see [reading raw input](#reading-raw-input)                                                                                            |
-| `getSessionMessages()`                               | the messages of the selected mailbox as this session sees them, including messages another session expunged that were not reported yet |
-| `getMessageRange(range, isUid)`                      | resolves a sequence set argument to `[sequenceNumber, message]` pairs                                                                  |
-| `getFlags(message)`                                  | the flags of a message as this session sees them                                                                                       |
-| `canSetSeen()`, `canExpunge()`                       | whether FETCH may set `\Seen` and CLOSE may expunge, `!readOnly` by default. A plugin can override them per connection (ACL does)      |
-| `importMailboxName(name)`, `exportMailboxName(path)` | convert between the session's mailbox name form and the storage name                                                                   |
-| `describe()`                                         | the session as plain data, as `control.sessions()` lists it                                                                            |
+| Member                                               | What it is                                                                                                                                                    |
+| ---------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `server`                                             | the `IMAPServer`                                                                                                                                              |
+| `state`                                              | `'Not Authenticated'`, `'Authenticated'`, `'Selected'` or `'Logout'`                                                                                          |
+| `username`                                           | the logged in user                                                                                                                                            |
+| `store`                                              | the mail store of the logged in user, null before login                                                                                                       |
+| `authenticated(user, parsed, data, description)`     | logs the session in after a mechanism checked the credentials: moves it to the user's store, enforces `maxConnections` (sends `NO [LIMIT]` and returns false) |
+| `selectedMailbox`, `readOnly`                        | the selected mailbox object, and whether it was opened read-only                                                                                              |
+| `sessionNumber`                                      | 1 for the first connection the server accepted                                                                                                                |
+| `send()`, `sendStatus()`, `write()`, `end()`         | output, see [the handler contract](#the-handler-contract)                                                                                                     |
+| `inputHandler`                                       | see [reading raw input](#reading-raw-input)                                                                                                                   |
+| `getSessionMessages()`                               | the messages of the selected mailbox as this session sees them, including messages another session expunged that were not reported yet                        |
+| `getMessageRange(range, isUid)`                      | resolves a sequence set argument to `[sequenceNumber, message]` pairs                                                                                         |
+| `getFlags(message)`                                  | the flags of a message as this session sees them                                                                                                              |
+| `canSetSeen()`, `canExpunge()`                       | whether FETCH may set `\Seen` and CLOSE may expunge, `!readOnly` by default. A plugin can override them per connection (ACL does)                             |
+| `importMailboxName(name)`, `exportMailboxName(path)` | convert between the session's mailbox name form and the storage name                                                                                          |
+| `describe()`                                         | the session as plain data, as `control.sessions()` lists it                                                                                                   |
 
 ## A complete example
 

@@ -6,7 +6,7 @@ description: How changes made by one session reach the others, when EXISTS, RECE
 
 # Multiple sessions
 
-Any number of clients can connect to one ImapKit server, and they all work on the same mailbox tree (see [Authentication](./authentication.md)). When one session changes a mailbox, the other sessions that have it selected learn about it through unsolicited responses: `EXISTS` (and `RECENT`) for new messages, `EXPUNGE` for removed ones, and `FETCH` with the new flags.
+Any number of clients can connect to one ImapKit server, and the sessions of one account (one user, or the users of a shared group) work on the same mailbox tree (see [Accounts](./accounts.md)). Sessions of other accounts never hear of the changes. When one session changes a mailbox, the other sessions that have it selected learn about it through unsolicited responses: `EXISTS` (and `RECENT`) for new messages, `EXPUNGE` for removed ones, and `FETCH` with the new flags.
 
 Changes made with the [control API](../control-api/overview.md) reach the sessions the same way, as if another client had made them.
 

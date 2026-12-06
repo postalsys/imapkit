@@ -36,6 +36,12 @@ Install the command with `npm install -g imapkit`, or run it from a project that
 | `--plugin=<names>`                        | `IMAPKIT_PLUGINS`           | Plugins to load. Comma separated (`--plugin=IDLE,MOVE`) or repeated (`--plugin=IDLE --plugin=MOVE`). Names are case-insensitive and capability spellings like `LITERAL+` work too.                         |
 | `--quirk=<names>`                         | `IMAPKIT_QUIRKS`            | [Quirk presets](../faults/quirk-presets.md): `james-fetchgroup`, `james-late-fetch`, `yahoo-quoted-sections`, `m365-throttle`, `no-uidplus`, `no-move`. Comma separated or repeated.                       |
 | `--script-seed=<number>`                  | `IMAPKIT_SCRIPT_SEED`       | Seed of the random numbers of script rules with `chance` and of the quirk presets that use them, so a run can be [repeated](../faults/repeatable-tests.md).                                                |
+| `--users=<count>`                         | `IMAPKIT_USERS`             | Generates this many users for load tests, `user1`/`pass1` and up, each with a mailbox tree of its own. See [Load testing](../guides/load-testing.md).                                                      |
+| `--user-pattern=<pattern>`                | `IMAPKIT_USER_PATTERN`      | Pattern of the generated users, `{n}` is the number: `user{n}:pass{n}` (the default), or `user{n}:pass{n}:token{n}` with an access token.                                                                  |
+| `--users-file=<path>`                     | `IMAPKIT_USERS_FILE`        | Reads users from a CSV file (`user,password[,accessToken]` per line) or a `.json` file in the shape of the `users` option.                                                                                 |
+| `--max-connections=<n>`                   | `IMAPKIT_MAX_CONNECTIONS`   | The most sessions a user can have logged in at once, a login over it gets `NO [LIMIT]`.                                                                                                                    |
+| `--uidvalidity=per-account`               | `IMAPKIT_UIDVALIDITY`       | Gives every account other UIDVALIDITY values, see [Accounts](../guides/accounts.md).                                                                                                                       |
+| `--debug-user=<pattern>`                  | `IMAPKIT_DEBUG_USER`        | Like `--debug`, for the sessions of matching users only (`user7`, `user1*`, `user?`), comma separated or repeated.                                                                                         |
 | `--rest-port=<port>`                      | `IMAPKIT_REST_PORT`         | Starts the [REST API](../rest-api/overview.md) on this port. `0` picks a free port, the startup output shows which.                                                                                        |
 | `--rest-host=<address>`                   | `IMAPKIT_REST_HOST`         | Address of the REST API, `127.0.0.1` by default. Any address that is not a loopback address needs `--rest-token`. Only used together with `--rest-port`.                                                   |
 | `--rest-token=<token>`                    | `IMAPKIT_REST_TOKEN`        | Bearer token that every REST request must send as `Authorization: Bearer <token>`. Only used together with `--rest-port`.                                                                                  |
@@ -197,6 +203,12 @@ Behave like Microsoft 365 under load, the same way in every run:
 
 ```bash
 imapkit -p 1143 --plugin=IDLE,MOVE --quirk=m365-throttle --script-seed=42
+```
+
+A thousand accounts for a load test, at most 15 sessions each:
+
+```bash
+imapkit -p 1143 --plugin=IDLE,MOVE,UIDPLUS --storage=mailbox.json --users=1000 --max-connections=15
 ```
 
 Accept mail over SMTP on port 1025 and show it in INBOX:

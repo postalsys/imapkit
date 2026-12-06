@@ -12,7 +12,7 @@ The examples use the [Node.js test runner](https://nodejs.org/api/test.html) and
 
 ## One server per test
 
-ImapKit keeps one mailbox tree in memory, shared by every user and every session of that server. A test that changes it (appends, flags, deletes) would leak into the next one, so start a new server for every test. It takes a few milliseconds.
+ImapKit keeps the mailboxes in memory, one mailbox tree per user, shared by every session of that user. A test that changes them (appends, flags, deletes) would leak into the next one, so start a new server for every test. It takes a few milliseconds.
 
 ```javascript title="test/basic.test.mjs"
 import { describe, it, beforeEach, afterEach } from 'node:test';
@@ -472,7 +472,7 @@ See [Extensions](../extensions/overview.md) for the full list.
 
 ## Several sessions
 
-Every `kit.connect()` opens another session on the same mailbox tree. ImapKit follows one consistent set of the RFC 2180 strategies, so cases that are timing dependent against a real server are deterministic here. See [Multiple sessions](multiple-sessions.md).
+Every `kit.connect()` opens another session, and sessions of the same user work on the same mailbox tree. ImapKit follows one consistent set of the RFC 2180 strategies, so cases that are timing dependent against a real server are deterministic here. See [Multiple sessions](multiple-sessions.md).
 
 ```javascript title="test/sessions.test.mjs"
 import { test } from 'node:test';

@@ -8,19 +8,19 @@ description: Server events for sessions, commands, mailbox changes, new messages
 
 The server is a Node.js `EventEmitter`. Its events tell a test what the client is doing, so the test can wait for "the client is idling" or "the client selected INBOX" and then act, instead of sleeping or polling. Tests in other languages get the same events from the [REST event stream](../rest-api/event-stream.md).
 
-| Event     | Arguments                                            | When                                                                    |
-| --------- | ---------------------------------------------------- | ----------------------------------------------------------------------- |
-| `session` | `{ type, session, command? }`                        | a session opens, logs in, selects, unselects, logs out, waits or closes |
-| `command` | `{ session, tag, command, status, user }`            | the tagged response of a command goes out                               |
-| `mailbox` | `{ type, path, oldPath, mailbox, origin, created? }` | a mailbox is created, deleted, renamed, subscribed or unsubscribed      |
-| `append`  | `(mailbox, messages, origin)`                        | messages are added                                                      |
-| `expunge` | `(mailbox, messages, origin)`                        | messages are removed                                                    |
-| `flags`   | `(mailbox, messages, origin)`                        | the control API changed flags                                           |
-| `acl`     | `(mailbox, previousAcl)`                             | an ACL changed (ACL plugin)                                             |
-| `script`  | `{ rule, event, session, tag, command }`             | a [script rule](../faults/scripted-faults.md) fired                     |
-| `reset`   | none                                                 | `control.reset()` restored the server                                   |
-| `oauth`   | `{ type, ... }`                                      | the [OAuth provider](../guides/oauth.md) did something                  |
-| `trace`   | `{ session, direction, data }`                       | a session received or sent protocol data                                |
+| Event     | Arguments                                                     | When                                                                    |
+| --------- | ------------------------------------------------------------- | ----------------------------------------------------------------------- |
+| `session` | `{ type, session, command? }`                                 | a session opens, logs in, selects, unselects, logs out, waits or closes |
+| `command` | `{ session, tag, command, status, user }`                     | the tagged response of a command goes out                               |
+| `mailbox` | `{ type, path, oldPath, mailbox, origin, account, created? }` | a mailbox is created, deleted, renamed, subscribed or unsubscribed      |
+| `append`  | `(mailbox, messages, origin)`                                 | messages are added                                                      |
+| `expunge` | `(mailbox, messages, origin)`                                 | messages are removed                                                    |
+| `flags`   | `(mailbox, messages, origin)`                                 | the control API changed flags                                           |
+| `acl`     | `(mailbox, previousAcl)`                                      | an ACL changed (ACL plugin)                                             |
+| `script`  | `{ rule, event, session, tag, command }`                      | a [script rule](../faults/scripted-faults.md) fired                     |
+| `reset`   | none                                                          | `control.reset()` restored the server                                   |
+| `oauth`   | `{ type, ... }`                                               | the [OAuth provider](../guides/oauth.md) did something                  |
+| `trace`   | `{ session, direction, data }`                                | a session received or sent protocol data                                |
 
 Listeners run synchronously, while the server is in the middle of the change. Calling the control API from a listener is fine, its changes have no session as their origin like any other control API call.
 
@@ -41,10 +41,10 @@ Listeners run synchronously, while the server is in the middle of the change. Ca
 A real sequence, from a client that logs in as `alice`, selects INBOX and starts IDLE:
 
 ```json
-{"type":"open","session":{"session":1,"user":null,"state":"Not Authenticated","mailbox":null,"readOnly":false,"enabled":[],"secure":false,"compressed":false,"remoteAddress":"::ffff:127.0.0.1"}}
-{"type":"login","session":{"session":1,"user":"alice","state":"Authenticated","mailbox":null,"readOnly":false,"enabled":[],"secure":false,"compressed":false,"remoteAddress":"::ffff:127.0.0.1"}}
-{"type":"select","session":{"session":1,"user":"alice","state":"Selected","mailbox":"INBOX","readOnly":false,"enabled":[],"secure":false,"compressed":false,"remoteAddress":"::ffff:127.0.0.1"}}
-{"type":"waiting","session":{"session":1,"user":"alice","state":"Selected","mailbox":"INBOX","readOnly":false,"enabled":[],"secure":false,"compressed":false,"remoteAddress":"::ffff:127.0.0.1"},"command":"IDLE"}
+{"type":"open","session":{"session":1,"user":null,"store":null,"state":"Not Authenticated","mailbox":null,"readOnly":false,"enabled":[],"secure":false,"compressed":false,"remoteAddress":"::ffff:127.0.0.1"}}
+{"type":"login","session":{"session":1,"user":"alice","store":"alice","state":"Authenticated","mailbox":null,"readOnly":false,"enabled":[],"secure":false,"compressed":false,"remoteAddress":"::ffff:127.0.0.1"}}
+{"type":"select","session":{"session":1,"user":"alice","store":"alice","state":"Selected","mailbox":"INBOX","readOnly":false,"enabled":[],"secure":false,"compressed":false,"remoteAddress":"::ffff:127.0.0.1"}}
+{"type":"waiting","session":{"session":1,"user":"alice","store":"alice","state":"Selected","mailbox":"INBOX","readOnly":false,"enabled":[],"secure":false,"compressed":false,"remoteAddress":"::ffff:127.0.0.1"},"command":"IDLE"}
 ```
 
 In the `close` event `remoteAddress` is `null`, as the socket is gone. After LOGOUT or a BYE, `state` is `Logout`.
@@ -70,7 +70,7 @@ The event fires when the server sends the response, the client may not have read
 
 ## mailbox
 
-`{ type, path, oldPath, mailbox, origin }` for a mailbox change, from a command or the control API:
+`{ type, path, oldPath, mailbox, origin, account }` for a mailbox change, from a command or the control API. `account` is the user whose mailbox tree changed, and the `mailbox` objects of every event know their account as `mailbox.store.user`:
 
 | Field     | Description                                                                             |
 | --------- | --------------------------------------------------------------------------------------- |

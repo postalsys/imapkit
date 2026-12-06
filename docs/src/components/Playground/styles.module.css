@@ -915,6 +915,23 @@
     flex: 1;
 }
 
+.accountPicker {
+    display: inline-flex;
+    gap: 6px;
+    align-items: center;
+    font-size: 0.9rem;
+    color: var(--ifm-color-emphasis-700);
+}
+
+.accountPicker select {
+    padding: 5px 8px;
+    border: 1px solid var(--ifm-color-emphasis-300);
+    border-radius: 8px;
+    background: var(--ifm-background-surface-color);
+    color: var(--ifm-font-color-base);
+    font: inherit;
+}
+
 .resetButton {
     margin-left: 8px;
 }
