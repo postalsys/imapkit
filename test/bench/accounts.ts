@@ -5,7 +5,8 @@
 //   npm run bench                     (BENCH_ACCOUNTS, BENCH_SESSIONS, BENCH_ROUNDS, BENCH_SMTP change the size)
 //   BENCH_BUDGET=1 npm run bench      fails when it is slower or larger than the budget in BUDGET below
 //
-// The budget is set at about 1.5 times the baseline measured on the CI runner, see BUDGET.
+// The budget is about 1.5 times the baseline measured on the CI runner, see BUDGET. Raise it with the numbers of a few
+// CI runs when the benchmark grows, not to make a slower change pass.
 
 import imapkit from '../../src/server.js';
 import type { MemorySocket } from '../../src/memory-socket.js';
@@ -17,8 +18,8 @@ const SESSIONS = Number(process.env.BENCH_SESSIONS) || 2000;
 const ROUNDS = Number(process.env.BENCH_ROUNDS) || 5;
 const SMTP_MESSAGES = Number(process.env.BENCH_SMTP) || 200;
 
-// null until the baseline is measured on the CI runner, then about 1.5 times it
-const BUDGET: { seconds: number; heapMB: number } | null = null;
+// about 1.5 times the baseline of the Node 24 CI runner (2.0 to 2.6 seconds, 93 to 95 MB heap in December 2026)
+const BUDGET: { seconds: number; heapMB: number } | null = { seconds: 3.5, heapMB: 145 };
 
 const message = (n: number) => 'From: load@example.com\r\nSubject: message ' + n + '\r\nMessage-ID: <m' + n + '@example.com>\r\n\r\nBody ' + n + '\r\n';
 
