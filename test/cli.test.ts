@@ -397,7 +397,7 @@ describe('imapkit command', { skip: !built && 'run npm run build first' }, () =>
         try {
             await listening(child, /REST API listening on 127\.0\.0\.1:\d+/);
             const res = await fetch('http://127.0.0.1:' + restPort + '/v1/users', { headers: { Authorization: 'Bearer sekret' } });
-            assert.deepStrictEqual(await res.json(), [{ name: 'testuser', xoauth2: true }]);
+            assert.deepStrictEqual(await res.json(), [{ name: 'testuser', xoauth2: true, store: 'testuser' }]);
         } finally {
             child.kill();
         }
