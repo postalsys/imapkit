@@ -158,7 +158,7 @@ function openSession(port: number, callback: (session: Session) => void): void {
 /**
  * Registers logged in sessions for the tests of the enclosing `describe` block, they are closed after every test.
  *
- * `open(mailbox, examine, user)` opens a session, logs in (as testuser/testpass, or `user` as `[name, password]`) and
+ * `open(mailbox, examine, user)` opens a session, logs in (as testuser/testpass, or `user` as `[name, password]`, null stays logged out) and
  * selects (or examines) `mailbox` if set, and resolves with
  * `{ session, cmd }`. `cmd(line)` sends a command with a fresh tag (T1, T2 ...) and resolves with everything the
  * server sent up to and including the tagged response, `session` is the openSession() session.
@@ -177,10 +177,13 @@ function useSessions(ctx: TestContext) {
 
     const connect = () => new Promise<Session>(resolve => openSession((ctx.server.address() as AddressInfo).port, resolve));
 
-    return async (mailbox?: string, examine?: boolean, user: [string, string] = ['testuser', 'testpass']) => {
+    return async (mailbox?: string, examine?: boolean, user: [string, string] | null = ['testuser', 'testpass']) => {
         const session = await connect();
         sessions.push(session);
         const cmd = (line: string) => new Promise<string>(done => session.run('T' + ++tagCounter + ' ' + line, done));
+        if (!user) {
+            return { session, cmd };
+        }
         assert.match(await cmd('LOGIN ' + user[0] + ' ' + user[1]), /^T\d+ OK/m);
         if (mailbox) {
             const output = await cmd((examine ? 'EXAMINE ' : 'SELECT ') + mailbox);

@@ -29,6 +29,10 @@
             "import": "./dist/esm/maildir.js",
             "require": "./dist/cjs/maildir.js"
         },
+        "./lib/users-file": {
+            "import": "./dist/esm/users-file.js",
+            "require": "./dist/cjs/users-file.js"
+        },
         "./lib/mock-client": {
             "import": "./dist/esm/mock-client.js",
             "require": "./dist/cjs/mock-client.js"

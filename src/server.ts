@@ -18,6 +18,7 @@ import { refuseMissingTarget } from './commands/append.js';
 import { REMOVED_SESSION_TIMEOUT, storeError, expungeMessages, notifyFlagChanges } from './store-operations.js';
 import { Control, checkUserOAuth } from './control.js';
 import { MailStore, storeSettingError } from './mail-store.js';
+import { expandUserTemplate, uidvalidityOffset } from './users.js';
 import { resolveQuirks } from './quirks.js';
 import { validateStorage } from './storage-schema.js';
 import { createRestServer } from './rest.js';
@@ -382,23 +383,32 @@ class IMAPServer extends Stream {
      * user names like "__proto__" or "toString" are plain keys
      */
     loadUsers(): void {
+        const generated = this.options.userTemplate ? expandUserTemplate(this.options.userTemplate) : null;
         this.users = Object.assign(
             Object.create(null),
+            generated,
             this.options.users
                 ? structuredClone(this.options.users)
-                : {
-                      testuser: {
-                          password: 'testpass',
-                          xoauth2: {
-                              accessToken: 'testtoken'
-                          }
-                      }
-                  }
+                : generated
+                  ? {}
+                  : {
+                        testuser: {
+                            password: 'testpass',
+                            xoauth2: {
+                                accessToken: 'testtoken'
+                            }
+                        }
+                    }
         );
+        checkLimit(this.options.maxConnections, 'maxConnections');
+        if (this.options.uidvalidity !== undefined && this.options.uidvalidity !== 'perAccount' && this.options.uidvalidity !== 'same') {
+            throw new Error('uidvalidity must be "perAccount" or "same", got ' + JSON.stringify(this.options.uidvalidity));
+        }
         // a typo in an OAuth consent policy or a store setting fails here
         for (const name of Object.keys(this.users)) {
             const user = this.users[name];
             checkUserStore(this.users, name);
+            checkLimit(user.maxConnections, 'users[' + JSON.stringify(name) + '].maxConnections');
             if (user && user.xoauth2 && typeof user.xoauth2 === 'object' && 'sessionTimeout' in user.xoauth2) {
                 throw new Error('users[' + JSON.stringify(name) + ']: ' + REMOVED_SESSION_TIMEOUT);
             }
@@ -502,6 +512,9 @@ class IMAPServer extends Stream {
         const template = (user && user.storage) || this.options.storage;
         // indexFolders() turns the storage into namespaces and mailboxes in place
         const storage = (template ? copyStorage(template) : { INBOX: {}, '': {} }) as ServerStorage;
+        if (this.options.uidvalidity === 'perAccount') {
+            offsetUidvalidity(storage, uidvalidityOffset(owner));
+        }
         const store = new MailStore(owner, storage);
         this.stores.set(owner, store);
         try {
@@ -2573,17 +2586,45 @@ class IMAPConnection {
     }
 
     /**
-     * Logs the session in as a user (LOGIN and the AUTHENTICATE mechanisms): the session moves to the Authenticated
-     * state and to the mail store of the user, whose notifications it gets from now on
+     * Logs the session in as a user (LOGIN and the AUTHENTICATE mechanisms) whose credentials were checked: the
+     * session moves to the Authenticated state and to the mail store of the user, whose notifications it gets from
+     * now on. A user that has as many sessions as its connection limit (`users[name].maxConnections`, else the
+     * `maxConnections` option) is refused, the caller answers NO [LIMIT] (RFC 5530 section 3)
      *
      * @param {String} user User name
+     * @return {Boolean} false if the connection limit of the user is reached
      */
-    authenticated(user: string): void {
+    authenticated(user: string): boolean {
         const store = this.server.getStore(user);
+        const data = this.server.getUser(user);
+        const limit = (data && data.maxConnections) || this.server.options.maxConnections;
+        if (limit) {
+            let count = 0;
+            for (const session of store.sessions) {
+                if (session.username === user && session.isOpen()) {
+                    count++;
+                }
+            }
+            if (count >= limit) {
+                return false;
+            }
+        }
         this.state = 'Authenticated';
         this.username = user;
         this.store = store;
         store.sessions.add(this);
+        return true;
+    }
+
+    /**
+     * Refuses a login over the connection limit of the user, see authenticated()
+     *
+     * @param {Object} parsed Login command
+     * @param {String} data Raw command
+     * @param {String} description Description of the response for output handlers
+     */
+    refuseLimit(parsed: ParsedCommand, data: string, description: string): void {
+        this.sendStatus(parsed, data, 'NO', 'Too many simultaneous connections for this user', 'LIMIT', description);
     }
 
     /**
@@ -4289,6 +4330,39 @@ function binarySource(raw: unknown): string {
  * @param {String} name User to check
  * @throws {Error} for a store that names an unknown user or a member of another group, or a broken storage
  */
+/**
+ * Checks a connection limit setting
+ *
+ * @param {*} value The setting, undefined for no limit
+ * @param {String} what Name of the setting for the error message
+ */
+/**
+ * Adds an offset to the UIDVALIDITY of every mailbox of a storage copy (`uidvalidity: 'perAccount'`), within the
+ * 32-bit range of RFC 3501 (nz-number)
+ *
+ * @param {Object} storage Storage copy, changed in place
+ * @param {Number} offset Offset
+ */
+function offsetUidvalidity(storage: Record<string, StorageMailbox>, offset: number): void {
+    const walk = (mailbox: StorageMailbox) => {
+        mailbox.uidvalidity = (((mailbox.uidvalidity || 1) + offset - 1) % 0xfffffffe) + 1;
+        Object.values(mailbox.folders || {}).forEach(walk);
+    };
+    Object.keys(storage).forEach(key => {
+        if (key === 'INBOX') {
+            walk(storage.INBOX);
+        } else {
+            Object.values(storage[key].folders || {}).forEach(walk);
+        }
+    });
+}
+
+function checkLimit(value: unknown, what: string): void {
+    if (value !== undefined && (!Number.isSafeInteger(value) || (value as number) < 1)) {
+        throw new Error(what + ' must be a positive whole number, got ' + JSON.stringify(value));
+    }
+}
+
 function checkUserStore(users: Record<string, UserData>, name: string): void {
     const user = users[name];
     if (!user || typeof user !== 'object') {

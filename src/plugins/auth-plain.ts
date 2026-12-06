@@ -43,7 +43,9 @@ export default function authPlainPlugin(server: IMAPServer) {
             return connection.sendStatus(parsed, data, 'NO', 'Can not act as ' + authzid, 'AUTHORIZATIONFAILED', 'AUTHENTICATE PLAIN FAILED');
         }
 
-        connection.authenticated(username);
+        if (!connection.authenticated(username)) {
+            return connection.refuseLimit(parsed, data, 'AUTHENTICATE PLAIN FAILED');
+        }
         connection.sendStatus(parsed, data, 'OK', 'User logged in', false, 'AUTHENTICATE PLAIN SUCCESS');
     };
 

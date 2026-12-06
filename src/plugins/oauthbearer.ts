@@ -164,7 +164,9 @@ export default function oauthbearerPlugin(server: IMAPServer) {
 
         const status = checkCredentials(request);
         if (!status) {
-            connection.authenticated(request.username as string);
+            if (!connection.authenticated(request.username as string)) {
+                return connection.refuseLimit(parsed, data, 'AUTHENTICATE OAUTHBEARER FAILED');
+            }
             return connection.sendStatus(parsed, data, 'OK', 'SASL authentication succeeded', false, 'AUTHENTICATE OAUTHBEARER SUCCESS');
         }
 

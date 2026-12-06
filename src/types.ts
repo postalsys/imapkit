@@ -256,7 +256,25 @@ export interface UserData {
     store?: string | undefined;
     /** the mailbox tree of the user's own store, instead of a copy of the `storage` option */
     storage?: Record<string, StorageNamespace> | undefined;
+    /** the most sessions the user may have logged in at once, instead of the `maxConnections` option */
+    maxConnections?: number | undefined;
+    /** QUOTA limits of the user's store, instead of the `quota` option: `{ STORAGE, MESSAGE, MAILBOX }` */
+    quota?: Record<string, number | null> | undefined;
     [key: string]: any;
+}
+
+/** The `userTemplate` option: users generated for load tests, `{n}` in the patterns is the number of the user */
+export interface UserTemplate {
+    /** how many users */
+    count: number;
+    /** user name pattern, must have `{n}`, e.g. "user{n}" */
+    user: string;
+    /** password pattern, e.g. "pass{n}" */
+    password?: string | undefined;
+    /** XOAUTH2 access token pattern, e.g. "token{n}" */
+    accessToken?: string | undefined;
+    /** number of the first user, 1 if not set */
+    start?: number | undefined;
 }
 
 /** Options of `imapkit(options)` */
@@ -265,7 +283,14 @@ export interface IMAPServerOptions {
     storage?: Record<string, StorageNamespace> | undefined;
     /** plugin names (`"IDLE"`, `"LITERAL+"`, ...) or plugin functions */
     plugins?: (string | Plugin)[] | string | Plugin | undefined;
+    /** the users, each with a mail store of its own unless `store` names another user. Default: testuser/testpass */
     users?: Record<string, UserData> | undefined;
+    /** users generated from patterns, added to `users` (a user of `users` wins over a generated one) */
+    userTemplate?: UserTemplate | undefined;
+    /** the most sessions a user may have logged in at once, a login over it gets NO [LIMIT]. No limit if not set */
+    maxConnections?: number | undefined;
+    /** "perAccount" gives the stores different UIDVALIDITY values, an offset from the user name; "same" by default */
+    uidvalidity?: 'perAccount' | 'same' | undefined;
     secureConnection?: boolean | undefined;
     /** starts a second IMAP listener for implicit TLS (IMAPS) with `server.start()`, its sessions share the storage
      * with the main listener. Without a host it listens on the host given to `start()` */
