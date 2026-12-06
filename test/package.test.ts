@@ -53,7 +53,8 @@ describe('Built package', { skip: !built && 'run npm run build first' }, () => {
         assert.equal(typeof require(packageName + '/lib/corpus').loadCorpus, 'function');
         // 6.0 removed the deep imports of the hoodiecrow layout
         for (const removed of ['/lib/server', '/lib/plugins/idle', '/lib/mailbox-name', '/lib/command-states.js']) {
-            assert.throws(() => require(packageName + removed), { code: 'ERR_PACKAGE_PATH_NOT_EXPORTED' }, removed);
+            // Node says ERR_PACKAGE_PATH_NOT_EXPORTED, Bun and Deno that the module is not found
+            assert.throws(() => require(packageName + removed), /not defined by "exports"|not exported|Cannot find|not found/i, removed);
         }
     });
 
