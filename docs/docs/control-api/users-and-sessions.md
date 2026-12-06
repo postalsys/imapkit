@@ -26,17 +26,16 @@ server.control.listUsers();
 ### addUser(name, options)
 
 ```typescript
-addUser(name: string, options: { password?: string; xoauth2?: { accessToken: string; sessionTimeout?: number } }): void
+addUser(name: string, options: { password?: string; xoauth2?: { accessToken: string } }): void
 ```
 
-| Parameter                        | Description                                                                                                                                                                |
-| -------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `name`                           | user name, a non-empty string                                                                                                                                              |
-| `options.password`               | password for the LOGIN command and AUTHENTICATE PLAIN                                                                                                                      |
-| `options.xoauth2.accessToken`    | access token for XOAUTH2 and OAUTHBEARER                                                                                                                                   |
-| `options.xoauth2.sessionTimeout` | deprecated and ignored, stored with the token in milliseconds, default 3600000. ImapKit does not expire tokens, replace the token with `updateUser` to test an expired one |
-| `options.displayName`            | display name, the `name` claim of the [OAuth provider](../guides/oauth.md)                                                                                                 |
-| `options.oauth.consent`          | consent policy of sign-ins that name the user in `login_hint`, see [Choosing the outcome](../guides/oauth.md#choosing-the-outcome)                                         |
+| Parameter                     | Description                                                                                                                        |
+| ----------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| `name`                        | user name, a non-empty string                                                                                                      |
+| `options.password`            | password for the LOGIN command and AUTHENTICATE PLAIN                                                                              |
+| `options.xoauth2.accessToken` | access token for XOAUTH2 and OAUTHBEARER                                                                                           |
+| `options.displayName`         | display name, the `name` claim of the [OAuth provider](../guides/oauth.md)                                                         |
+| `options.oauth.consent`       | consent policy of sign-ins that name the user in `login_hint`, see [Choosing the outcome](../guides/oauth.md#choosing-the-outcome) |
 
 **Errors:** `INVALID` for an empty name, a password that is not a string, an `xoauth2` without an `accessToken` string, a `displayName` that is not a string or an unknown consent policy, `ALREADYEXISTS` for an existing user.
 
@@ -50,7 +49,7 @@ server.control.listUsers();
 ### updateUser(name, options)
 
 ```typescript
-updateUser(name: string, options: { password?: string; xoauth2?: { accessToken: string; sessionTimeout?: number } | null }): void
+updateUser(name: string, options: { password?: string; xoauth2?: { accessToken: string } | null }): void
 ```
 
 Changes the password, the access token, the display name or the OAuth consent policy of a user. Options that are not given stay as they are, `xoauth2: null`, `displayName: null` and `oauth: null` remove them. Sessions that are logged in already stay logged in. Use it to test how a client handles a password change or an expired token on its next login.

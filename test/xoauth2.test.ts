@@ -1,6 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert';
 import { setupServer } from './helpers/index.js';
+import imapkit from '../src/index.js';
 
 describe('XOAUTH2', () => {
     const ctx = setupServer(() => ({
@@ -95,23 +96,14 @@ describe('XOAUTH2 edge cases', () => {
     });
 });
 
-// xoauth2.sessionTimeout is deprecated and ignored: access tokens do not expire, a test changes the token with
-// control.updateUser() to see how a client handles an expired one
-describe('XOAUTH2 sessionTimeout', () => {
+// xoauth2.sessionTimeout was removed in 6.0 (it never had an effect): access tokens do not expire, a test changes the
+// token with control.updateUser() to see how a client handles an expired one
+describe('XOAUTH2 token changes', () => {
     const ctx = setupServer(() => ({
         plugins: ['SASL-IR', 'XOAUTH2'],
-        users: { alice: { xoauth2: { accessToken: 'alice-token', sessionTimeout: 1 } } }
+        users: { alice: { xoauth2: { accessToken: 'alice-token' } } }
     }));
     const auth = (token: string) => 'AUTHENTICATE XOAUTH2 ' + Buffer.from(['user=alice', 'auth=Bearer ' + token, '', ''].join('\x01')).toString('base64');
-
-    it('does not expire the access token', (t, done) => {
-        setTimeout(() => {
-            ctx.run(['A1 ' + auth('alice-token'), 'ZZ LOGOUT'], resp => {
-                assert.match(resp.toString(), /^A1 OK/m);
-                done();
-            });
-        }, 20);
-    });
 
     it('a replaced token fails like an expired one', (t, done) => {
         ctx.server.control.updateUser('alice', { xoauth2: { accessToken: 'fresh-token' } });
@@ -121,5 +113,16 @@ describe('XOAUTH2 sessionTimeout', () => {
             assert.match(resp, /^A2 OK/m);
             done();
         });
+    });
+
+    it('refuses the removed sessionTimeout setting', () => {
+        assert.throws(
+            () => imapkit({ users: { bob: { xoauth2: { accessToken: 'x', sessionTimeout: 1 } } as any } }),
+            /sessionTimeout was removed in ImapKit 6\.0/
+        );
+        assert.throws(
+            () => ctx.server.control.updateUser('alice', { xoauth2: { accessToken: 'x', sessionTimeout: 1 } as any }),
+            (err: any) => err.code === 'INVALID' && /sessionTimeout was removed/.test(err.message)
+        );
     });
 });

@@ -152,7 +152,7 @@ curl http://127.0.0.1:8143/v1/users
 
 ### POST /v1/users
 
-Body: `{ "name": "...", "password": "...", "xoauth2": { "accessToken": "...", "sessionTimeout": 3600000 } }`. Adds a user, answers `201` with `{ name }`, or `409 ALREADYEXISTS`.
+Body: `{ "name": "...", "password": "...", "xoauth2": { "accessToken": "..." } }`. Adds a user, answers `201` with `{ name }`, or `409 ALREADYEXISTS`.
 
 ```bash
 curl -X POST http://127.0.0.1:8143/v1/users -H 'Content-Type: application/json' -d '{"name": "alice", "password": "secret"}'

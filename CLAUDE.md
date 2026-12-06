@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project
 
-ImapKit (`imapkit` on npm) is a scriptable, in-memory IMAP4rev1 mock server for client integration testing. Nothing touches disk: the whole mailbox tree comes from a JSON `storage` object at construction time, so every new server instance starts from a clean state. Written in TypeScript under `src/` and published as a dual package (ES modules in `dist/esm/`, CommonJS in `dist/cjs/`, each with type declarations), callback style, supports Node.js 20 and newer (`engines` in package.json; CI tests 20, 22 and 24) and the latest Bun and Deno (CI runs the whole suite on both).
+ImapKit (`imapkit` on npm) is a scriptable, in-memory IMAP4rev1 mock server for client integration testing. Nothing touches disk: the whole mailbox tree comes from a JSON `storage` object at construction time, so every new server instance starts from a clean state. Written in TypeScript under `src/` and published as a dual package (ES modules in `dist/esm/`, CommonJS in `dist/cjs/`, each with type declarations), callback style, supports Node.js 22 and newer (`engines` in package.json; CI tests 22 and 24) and the latest Bun and Deno (CI runs the whole suite on both).
 
 ## Commands
 
@@ -14,7 +14,7 @@ ImapKit (`imapkit` on npm) is a scriptable, in-memory IMAP4rev1 mock server for 
 - `npm run test:coverage`: the tests with Node's built-in coverage for `src/` (Node >= 22.8). Fails below 94% line coverage; CI runs it on Node 24.
 - Single test file: `node --import tsx --test test/uid-fetch.test.ts`. Single test case: add `--test-name-pattern="<test name>"`.
 - `npm run lint`, `npm run format` / `npm run format:check` (Prettier: single quotes, 4 spaces, 160 columns). CI fails on unformatted files. `npm install` sets `core.hooksPath` to `.githooks`, whose pre-commit hook runs Prettier on staged files.
-- `npm run update`: refresh all dependencies to latest (`ncu -u`, config in `.ncurc.cjs`, which keeps `@types/node` on 20.x and `typescript` on 6.x). Dependencies are pinned to exact versions.
+- `npm run update`: refresh all dependencies to latest (`ncu -u`, config in `.ncurc.cjs`, which keeps `@types/node` on 22.x and `typescript` on 6.x). Dependencies are pinned to exact versions.
 - `npm run dovecot:start` then `npm run compare -- <scenario>`: compare ImapKit with Dovecot (see "Comparing with Dovecot" below).
 - Run the server (after `npm run build`, the command loads `dist/`): `node bin/imapkit.js -p 1143 --plugin=IDLE,MOVE --debug` (see `bin/help.txt`; options also come from `IMAPKIT_*` env vars, `--config`, `--storage`, `--smtpPort`). Default login is `testuser` / `testpass`.
 
@@ -23,9 +23,9 @@ ESLint (`eslint.config.js`, with typescript-eslint) enforces `const`/`let` (no `
 ## TypeScript and module format
 
 - Every file under `src/` compiles both as ES module and as CommonJS, so it must not use `import.meta`, `require`, `module`, `exports`, `__dirname`, `__filename`, top-level `await` or JSON imports. Relative imports carry the `.js` extension, builtins use the `node:` prefix. Tests are ES modules and may use `import.meta.url`.
-- `tsconfig.base.json` is strict (`noImplicitAny`, `exactOptionalPropertyTypes`), `erasableSyntaxOnly` is on (no enums, no parameter properties), `@types/node` stays on 20.x so APIs newer than Node 20 do not type-check. Optional properties of exported option types are declared with an explicit `| undefined`.
+- `tsconfig.base.json` is strict (`noImplicitAny`, `exactOptionalPropertyTypes`), `erasableSyntaxOnly` is on (no enums, no parameter properties), `@types/node` stays on 22.x so APIs newer than Node 22 do not type-check. Optional properties of exported option types are declared with an explicit `| undefined`.
 - Shared types live in `src/types.ts` (`Message`, `Mailbox`, `ParsedCommand`, `CommandHandler`, `Plugin`, the hook types ...). `IMAPServer` and `IMAPConnection` have an index signature for the state plugins keep on them, plus `declare`d fields for everything the core uses. IMAP attribute trees (parsed commands, responses) use the open `Attribute` alias.
-- The package root (`src/index.ts`) default-exports the `imapkit(options)` factory, which also carries `TAG_REGEX`, `IMAPServer` and `IMAPConnection` as properties, and exports the types. `package.json` `exports` maps `.`, `./lib/server` and `./lib/*` to both builds, so the old deep imports (`imapkit/lib/plugins/idle`) keep working; `test/package.test.ts` checks the shapes.
+- The package root (`src/index.ts`) default-exports the `imapkit(options)` factory, which also carries `TAG_REGEX`, `IMAPServer` and `IMAPConnection` as properties, and exports the types. `package.json` `exports` maps `.`, `./browser` and the documented modules `./lib/corpus`, `./lib/maildir` and `./lib/mock-client` to both builds (6.0 removed the other `imapkit/lib/*` deep imports); `test/package.test.ts` checks the shapes.
 
 ## Documentation site
 

@@ -11,11 +11,9 @@ import { seededRandom } from './random.js';
 import { MAX_NUMBER } from './numbers.js';
 import type { IMAPConnection, IMAPServer, Mailbox, Message } from './types.js';
 
-/**
- * the deprecated XOAUTH2 session timeout of the default user, and of a user the control API adds without one. It is
- * stored and listed but never used, access tokens do not expire
- */
-const DEFAULT_SESSION_TIMEOUT = 3600 * 1000;
+/** the error for a user with the `xoauth2.sessionTimeout` of ImapKit 5 and hoodiecrow, which never had an effect */
+const REMOVED_SESSION_TIMEOUT =
+    'xoauth2.sessionTimeout was removed in ImapKit 6.0: access tokens do not expire, change the token with control.updateUser() instead';
 
 /** An error of a failed store operation or control API call, `code` is a RFC 5530 response code or INVALID */
 class ImapKitError extends Error {
@@ -483,7 +481,7 @@ function unsubscribeMailbox(server: IMAPServer, path: string): boolean {
 }
 
 export {
-    DEFAULT_SESSION_TIMEOUT,
+    REMOVED_SESSION_TIMEOUT,
     ImapKitError,
     storeError,
     expungeMessages,

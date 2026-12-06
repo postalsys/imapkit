@@ -9,8 +9,8 @@
 
 import validateMailboxName from './mailbox-name.js';
 import {
-    DEFAULT_SESSION_TIMEOUT,
     ImapKitError,
+    REMOVED_SESSION_TIMEOUT,
     expungeMessages,
     checkFlags,
     changeFlags,
@@ -666,7 +666,7 @@ class Control {
      * Adds a user
      *
      * @param {String} name User name
-     * @param {Object} options `{ password, xoauth2: { accessToken, sessionTimeout }, displayName, oauth: { consent } }`
+     * @param {Object} options `{ password, xoauth2: { accessToken }, displayName, oauth: { consent } }`
      */
     addUser(name: string, options: UserOptions): void {
         if (typeof name !== 'string' || !name) {
@@ -735,9 +735,12 @@ class Control {
             delete result.xoauth2;
         } else if (xoauth2 !== undefined) {
             if (typeof xoauth2 !== 'object' || typeof xoauth2.accessToken !== 'string') {
-                throw new ImapKitError('xoauth2 must be { accessToken, sessionTimeout }', 'INVALID');
+                throw new ImapKitError('xoauth2 must be { accessToken }', 'INVALID');
             }
-            result.xoauth2 = { accessToken: xoauth2.accessToken, sessionTimeout: Number(xoauth2.sessionTimeout) || DEFAULT_SESSION_TIMEOUT };
+            if ('sessionTimeout' in xoauth2) {
+                throw new ImapKitError(REMOVED_SESSION_TIMEOUT, 'INVALID');
+            }
+            result.xoauth2 = { accessToken: xoauth2.accessToken };
         }
         return result;
     }
