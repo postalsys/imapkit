@@ -67,6 +67,13 @@ jobs:
             - name: Run tests with coverage
               if: ${{ matrix.node == '24' }}
               run: npm run test:coverage
+            # 1,000 accounts, 2,000 sessions and SMTP inflow: prints time, memory and command counters. It fails on
+            # failed commands, and on a budget once BUDGET in test/bench/accounts.ts holds the measured baseline
+            - name: Benchmark many accounts
+              if: ${{ matrix.node == '24' }}
+              run: npm run bench
+              env:
+                  BENCH_BUDGET: '1'
 
     # The package is also used from Bun and Deno: the same tests run under their latest releases
     bun:

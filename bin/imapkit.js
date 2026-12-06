@@ -247,10 +247,7 @@ if (argv.help) {
                 corpusSummary(loadedCorpus).forEach(line => console.log(line));
                 if (accounts.length > 50) {
                     // every account gets a copy of the message objects (the sources are shared), built on first login
-                    const messages = server.control
-                        .account(accounts[0].user)
-                        .listMailboxes()
-                        .reduce((sum, mailbox) => sum + mailbox.messages, 0);
+                    const messages = Object.values(loadedCorpus.corpus.counts).reduce((sum, value) => sum + value, 0);
                     console.warn(
                         'Warning: %s accounts with a copy of the corpus each, up to %s messages in memory once every account logged in',
                         accounts.length,

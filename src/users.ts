@@ -214,7 +214,7 @@ function uidvalidityOffset(name: string): number {
  * @return {Boolean} true if any of them matches
  */
 function userMatches(patterns: string | string[], user: string): boolean {
-    return ([] as string[]).concat(patterns).some(pattern => userPattern([pattern]).test(user));
+    return userPattern(([] as string[]).concat(patterns)).test(user);
 }
 
 /**

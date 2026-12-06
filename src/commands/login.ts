@@ -44,8 +44,7 @@ export default function loginCommand(connection: IMAPConnection, parsed: ParsedC
     }
 
     // the authenticated user, for plugins that tell users apart (e.g. ACL), and its mail store
-    if (!connection.authenticated(parsed.attributes[0].value)) {
-        connection.refuseLimit(parsed, data, 'LOGIN FAILED');
+    if (!connection.authenticated(parsed.attributes[0].value, parsed, data, 'LOGIN FAILED')) {
         return callback();
     }
 

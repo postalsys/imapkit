@@ -25,6 +25,7 @@ import type { FlagMode, UidValidityOptions } from './store-operations.js';
 import { checkOutcome } from './oauth/policy.js';
 import { storeSettingError } from './mail-store.js';
 import { Stats } from './stats.js';
+import type { StatsReport } from './stats.js';
 import type { MailStore } from './mail-store.js';
 import type { ConsentPolicy } from './oauth/policy.js';
 import type { IMAPConnection, IMAPServer, Mailbox, Message, StorageMailbox, StorageNamespace, UserData } from './types.js';
@@ -112,6 +113,11 @@ interface ControlRoute {
     /** URL path, `{name}` matches one URL encoded segment */
     path: string;
     summary: string;
+    /**
+     * "server" for a route about the whole server (sessions, users, script rules). Other routes are about the mail
+     * store in scope and are also served under /v1/accounts/{user}
+     */
+    scope?: 'server' | undefined;
     /** returns the response body, `{ status, body }` for another status than 200 */
     handler(request: RouteRequest): unknown;
 }
@@ -713,9 +719,23 @@ class Control {
         if (options.accounts !== false) {
             result.accounts = [...this.server.stores.values()]
                 .sort((a, b) => (a.user < b.user ? -1 : a.user > b.user ? 1 : 0))
-                .map(store => Object.assign({ user: store.user, sessions: store.sessions.size }, store.stats.report()));
+                .map(store => this.accountStats(store.user));
         }
         return result;
+    }
+
+    /**
+     * Returns the load test counters of one account (connections are counted for the server only, an account counts
+     * logins)
+     *
+     * @param {String} user User name, a member of a shared group gets the counters of its group
+     * @return {Object} `{ user, sessions, logins, commands, bytes, latency }`
+     */
+    accountStats(user: string): Record<string, unknown> {
+        const store = this.server.getStore(user);
+        const report: Partial<StatsReport> = store.stats.report();
+        delete report.connections;
+        return { user: store.user, sessions: store.sessions.size, ...report };
     }
 
     /**

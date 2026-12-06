@@ -158,9 +158,6 @@ function eventStream(server: IMAPServer, types: string[], streams: Set<http.Serv
     };
 }
 
-// routes about the whole server, the others are about the mailboxes of one account (mail store)
-const SERVER_ROUTES = /^\/v1\/(reset|shutdown|sessions|events|users|script|oauth|openapi\.json|accounts|stats)(\/|$)/;
-
 /**
  * Makes the account routes: every route about mailboxes, messages and the data of an account again under
  * `/v1/accounts/{user}`, run on the store of that user. A server with several accounts needs them, the routes without
@@ -172,7 +169,7 @@ const SERVER_ROUTES = /^\/v1\/(reset|shutdown|sessions|events|users|script|oauth
  */
 function accountRoutes(server: IMAPServer, routes: Route[]): Route[] {
     const scoped: Route[] = routes
-        .filter(route => !SERVER_ROUTES.test(route.path))
+        .filter(route => route.scope !== 'server')
         .map(route => ({
             method: route.method,
             path: '/v1/accounts/{user}' + route.path.slice('/v1'.length),
@@ -183,17 +180,16 @@ function accountRoutes(server: IMAPServer, routes: Route[]): Route[] {
         {
             method: 'GET',
             path: '/v1/accounts',
+            scope: 'server',
             summary: 'Accounts: every mail store by the user that owns it, with the users that share it',
             handler: () => server.control.listAccounts()
         },
         {
             method: 'GET',
             path: '/v1/accounts/{user}/stats',
+            scope: 'server',
             summary: 'Load test counters of one account',
-            handler: ({ params }) => {
-                const store = server.getStore(params.user);
-                return Object.assign({ user: store.user, sessions: store.sessions.size }, store.stats.report());
-            }
+            handler: ({ params }) => server.control.accountStats(params.user)
         },
         ...scoped
     ];
@@ -214,6 +210,7 @@ function getRoutes(server: IMAPServer, streams: Set<http.ServerResponse> = new S
         {
             method: 'POST',
             path: '/v1/reset',
+            scope: 'server',
             summary: 'Restores the mailboxes and users of the server options, disconnects every session',
             handler: () => {
                 control.reset();
@@ -223,6 +220,7 @@ function getRoutes(server: IMAPServer, streams: Set<http.ServerResponse> = new S
         {
             method: 'POST',
             path: '/v1/shutdown',
+            scope: 'server',
             summary: 'Stops accepting connections, the server closes once the last client is gone ({ graceful: false } closes them)',
             handler: ({ body }) => {
                 // the answer goes out first
@@ -230,16 +228,18 @@ function getRoutes(server: IMAPServer, streams: Set<http.ServerResponse> = new S
                 return { status: 202, body: { shutdown: true } };
             }
         },
-        { method: 'GET', path: '/v1/sessions', summary: 'Connected sessions', handler: () => control.sessions() },
+        { method: 'GET', path: '/v1/sessions', scope: 'server', summary: 'Connected sessions', handler: () => control.sessions() },
         {
             method: 'GET',
             path: '/v1/stats',
+            scope: 'server',
             summary: 'Load test counters of the server and of every account that was used (?accounts=false leaves them out)',
             handler: ({ query }) => control.stats({ accounts: query.get('accounts') !== 'false' })
         },
         {
             method: 'GET',
             path: '/v1/events',
+            scope: 'server',
             summary:
                 'Server events as Server-Sent Events (?types=session,command to choose: ' +
                 EVENT_TYPES.concat(OPT_IN_EVENT_TYPES).join(', ') +
@@ -258,6 +258,7 @@ function getRoutes(server: IMAPServer, streams: Set<http.ServerResponse> = new S
         {
             method: 'DELETE',
             path: '/v1/sessions/{session}',
+            scope: 'server',
             summary: 'Disconnects a session with BYE ({ text }) or a TCP reset ({ reset: true })',
             handler: ({ params, body }) => {
                 if (!control.disconnect(toUid(params.session), { text: body.text, reset: body.reset })) {
@@ -269,6 +270,7 @@ function getRoutes(server: IMAPServer, streams: Set<http.ServerResponse> = new S
         {
             method: 'POST',
             path: '/v1/sessions/{session}/inject',
+            scope: 'server',
             summary: 'Writes bytes to a session as they are ({ data, encoding })',
             handler: ({ params, body }) => {
                 control.inject(
@@ -278,10 +280,11 @@ function getRoutes(server: IMAPServer, streams: Set<http.ServerResponse> = new S
                 return { injected: true };
             }
         },
-        { method: 'GET', path: '/v1/users', summary: 'Users, without credentials', handler: () => control.listUsers() },
+        { method: 'GET', path: '/v1/users', scope: 'server', summary: 'Users, without credentials', handler: () => control.listUsers() },
         {
             method: 'POST',
             path: '/v1/users',
+            scope: 'server',
             summary: 'Adds a user ({ name, password, xoauth2, displayName, oauth })',
             handler: ({ body }) => {
                 control.addUser(body.name, { password: body.password, xoauth2: body.xoauth2, displayName: body.displayName, oauth: body.oauth });
@@ -291,6 +294,7 @@ function getRoutes(server: IMAPServer, streams: Set<http.ServerResponse> = new S
         {
             method: 'PUT',
             path: '/v1/users/{name}',
+            scope: 'server',
             summary: 'Changes the password, the XOAUTH2 token, the display name (displayName) or the OAuth settings ({ oauth: { consent } }) of a user',
             handler: ({ params, body }) => {
                 control.updateUser(params.name, { password: body.password, xoauth2: body.xoauth2, displayName: body.displayName, oauth: body.oauth });
@@ -300,6 +304,7 @@ function getRoutes(server: IMAPServer, streams: Set<http.ServerResponse> = new S
         {
             method: 'DELETE',
             path: '/v1/users/{name}',
+            scope: 'server',
             summary: 'Deletes a user and disconnects its sessions ({ disconnect: false } keeps them)',
             handler: ({ params, body }) => {
                 control.deleteUser(params.name, { disconnect: body.disconnect });
@@ -411,10 +416,17 @@ function getRoutes(server: IMAPServer, streams: Set<http.ServerResponse> = new S
             summary: 'Removes a message',
             handler: ({ params }) => ({ uids: control.expungeMessages(params.path, [toUid(params.uid)]) })
         },
-        { method: 'GET', path: '/v1/script/rules', summary: 'Script rules with their hit counts', handler: () => server.script.rules.map(ruleJson) },
+        {
+            method: 'GET',
+            path: '/v1/script/rules',
+            scope: 'server',
+            summary: 'Script rules with their hit counts',
+            handler: () => server.script.rules.map(ruleJson)
+        },
         {
             method: 'POST',
             path: '/v1/script/rules',
+            scope: 'server',
             summary: 'Adds a script rule or a list of them, in the JSON form of the --script file',
             handler: ({ body }) => {
                 let handles: ScriptHandle | ScriptHandle[];
@@ -429,6 +441,7 @@ function getRoutes(server: IMAPServer, streams: Set<http.ServerResponse> = new S
         {
             method: 'DELETE',
             path: '/v1/script/rules',
+            scope: 'server',
             summary: 'Removes every script rule',
             handler: () => {
                 server.script.clear();
@@ -438,6 +451,7 @@ function getRoutes(server: IMAPServer, streams: Set<http.ServerResponse> = new S
         {
             method: 'DELETE',
             path: '/v1/script/rules/{id}',
+            scope: 'server',
             summary: 'Removes a script rule',
             handler: ({ params }) => {
                 const handle = server.script.rules.find(rule => String(rule.id) === params.id);
@@ -452,7 +466,7 @@ function getRoutes(server: IMAPServer, streams: Set<http.ServerResponse> = new S
     // the operations of plugins (ACL, METADATA, QUOTA)
     routes.push(...control.routes);
     routes.push(...accountRoutes(server, routes));
-    routes.push({ method: 'GET', path: '/v1/openapi.json', summary: 'This API as an OpenAPI document', handler: () => openApi(routes) });
+    routes.push({ method: 'GET', path: '/v1/openapi.json', summary: 'This API as an OpenAPI document', scope: 'server', handler: () => openApi(routes) });
     return routes;
 }
 
