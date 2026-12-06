@@ -27,6 +27,7 @@ describe('Browser bundle', { skip: !fs.existsSync(bundle) && 'run npm run build 
             clearInterval,
             queueMicrotask,
             structuredClone,
+            performance,
             MessageChannel,
             TextEncoder,
             TextDecoder,

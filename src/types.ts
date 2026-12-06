@@ -306,6 +306,8 @@ export interface IMAPServerOptions {
     oauth?: OAuthOptions | undefined;
     credentials?: { key: string | Buffer; cert: string | Buffer } | undefined;
     debug?: boolean | undefined;
+    /** with `debug`, writes only the traffic of sessions logged in as a matching user (name or `*`/`?` pattern) */
+    debugUser?: string | string[] | undefined;
     systemFlags?: string[] | undefined;
     /** largest literal accepted after login, in octets */
     maxLiteralSize?: number | undefined;

@@ -75,6 +75,8 @@ Accounts (every user has a mailbox tree of its own, a copy of the storage):
                            once, a login over it gets NO [LIMIT]
   --uidvalidity=per-account
                            Gives every account other UIDVALIDITY values
+  --debug-user=<pattern>   Like --debug, but only for the sessions of users
+                           that match (user1, user1*, user?), comma separated
 
 The options can also be set with environment variables: IMAPKIT_PORT,
 IMAPKIT_SECURE, IMAPKIT_DEBUG, IMAPKIT_STORAGE, IMAPKIT_MAILDIR,
@@ -84,7 +86,7 @@ IMAPKIT_REST_HOST, IMAPKIT_REST_TOKEN, IMAPKIT_OAUTH_PORT,
 IMAPKIT_OAUTH_HOST, IMAPKIT_OAUTH_CONSENT, IMAPKIT_OAUTH_SECURE,
 IMAPKIT_OAUTH_ISSUER, IMAPKIT_QUIRKS, IMAPKIT_SCRIPT_SEED,
 IMAPKIT_USERS, IMAPKIT_USER_PATTERN, IMAPKIT_USERS_FILE,
-IMAPKIT_MAX_CONNECTIONS, IMAPKIT_UIDVALIDITY,
+IMAPKIT_MAX_CONNECTIONS, IMAPKIT_UIDVALIDITY, IMAPKIT_DEBUG_USER,
 IMAPKIT_CORPUS (true or a version), IMAPKIT_CORPUS_FILTER,
 IMAPKIT_CORPUS_MUTATIONS and IMAPKIT_CACHE_DIR.
 

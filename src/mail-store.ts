@@ -9,6 +9,7 @@
  * IMAPServer#withStore(). Plugins keep account data in `store.state`, through `server.storeState(key, init)`
  */
 
+import { Stats } from './stats.js';
 import type { IMAPConnection, Mailbox, ServerStorage, UserData } from './types.js';
 
 class MailStore {
@@ -31,6 +32,8 @@ class MailStore {
     state: Record<string, any>;
     /** the sessions logged in to the store, they get its notifications */
     sessions: Set<IMAPConnection>;
+    /** counters of the account, see src/stats.ts */
+    stats: Stats;
 
     constructor(user: string, storage: ServerStorage) {
         this.user = user;
@@ -41,6 +44,7 @@ class MailStore {
         this.referenceNamespace = false;
         this.state = Object.create(null);
         this.sessions = new Set();
+        this.stats = new Stats();
     }
 }
 

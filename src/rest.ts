@@ -159,7 +159,7 @@ function eventStream(server: IMAPServer, types: string[], streams: Set<http.Serv
 }
 
 // routes about the whole server, the others are about the mailboxes of one account (mail store)
-const SERVER_ROUTES = /^\/v1\/(reset|shutdown|sessions|events|users|script|oauth|openapi\.json|accounts)(\/|$)/;
+const SERVER_ROUTES = /^\/v1\/(reset|shutdown|sessions|events|users|script|oauth|openapi\.json|accounts|stats)(\/|$)/;
 
 /**
  * Makes the account routes: every route about mailboxes, messages and the data of an account again under
@@ -185,6 +185,15 @@ function accountRoutes(server: IMAPServer, routes: Route[]): Route[] {
             path: '/v1/accounts',
             summary: 'Accounts: every mail store by the user that owns it, with the users that share it',
             handler: () => server.control.listAccounts()
+        },
+        {
+            method: 'GET',
+            path: '/v1/accounts/{user}/stats',
+            summary: 'Load test counters of one account',
+            handler: ({ params }) => {
+                const store = server.getStore(params.user);
+                return Object.assign({ user: store.user, sessions: store.sessions.size }, store.stats.report());
+            }
         },
         ...scoped
     ];
@@ -222,6 +231,12 @@ function getRoutes(server: IMAPServer, streams: Set<http.ServerResponse> = new S
             }
         },
         { method: 'GET', path: '/v1/sessions', summary: 'Connected sessions', handler: () => control.sessions() },
+        {
+            method: 'GET',
+            path: '/v1/stats',
+            summary: 'Load test counters of the server and of every account that was used (?accounts=false leaves them out)',
+            handler: ({ query }) => control.stats({ accounts: query.get('accounts') !== 'false' })
+        },
         {
             method: 'GET',
             path: '/v1/events',

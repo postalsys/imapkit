@@ -18,7 +18,8 @@ import { refuseMissingTarget } from './commands/append.js';
 import { REMOVED_SESSION_TIMEOUT, storeError, expungeMessages, notifyFlagChanges } from './store-operations.js';
 import { Control, checkUserOAuth } from './control.js';
 import { MailStore, storeSettingError } from './mail-store.js';
-import { expandUserTemplate, uidvalidityOffset } from './users.js';
+import { Stats } from './stats.js';
+import { expandUserTemplate, uidvalidityOffset, userMatches } from './users.js';
 import { resolveQuirks } from './quirks.js';
 import { validateStorage } from './storage-schema.js';
 import { createRestServer } from './rest.js';
@@ -138,6 +139,8 @@ interface CommandStart {
     tag: string;
     command: string;
     state: ConnectionState;
+    /** performance.now() when the command started, for the latency in server.stats */
+    at: number;
 }
 
 /**
@@ -240,6 +243,8 @@ class IMAPServer extends Stream {
     declare systemFlags: string[];
     /** the mail stores built so far, by the user that owns them, see getStore() */
     declare stores: Map<string, MailStore>;
+    /** counters of the whole server, see src/stats.ts and control.stats() */
+    declare stats: Stats;
     /** the store that withStore() put in scope, see the `store` getter */
     declare storeScope: MailStore | null;
     /** `(server, store)` functions that run when a store is built, before its mailboxes are indexed */
@@ -346,6 +351,7 @@ class IMAPServer extends Stream {
         this.activeConnection = null;
         this.storeScope = null;
         this.mailStoreHandlers = [];
+        this.stats = new Stats();
         this.sessionCounter = 0;
         // rules that make the server misbehave on purpose, from the script option or server.script.add(), and the rules
         // of the quirk presets after them
@@ -2180,7 +2186,8 @@ class IMAPConnection {
         this._commandQueue = [];
         this._processing = false;
 
-        if (this.options.debug && typeof this.socket.pipe === 'function') {
+        // with debugUser, input is written in onData once the session logged in as a matching user
+        if (this.options.debug && !this.options.debugUser && typeof this.socket.pipe === 'function') {
             this.socket.pipe(process.stdout);
         }
 
@@ -2192,6 +2199,7 @@ class IMAPConnection {
         this.notificationQueue = [];
         this.store = null;
         this.server.connections.add(this);
+        this.server.stats.connections++;
         this.emitSession('open');
 
         this.scriptOutput('greeting', '* OK ImapKit ready for rumble\r\n', {});
@@ -2327,6 +2335,10 @@ class IMAPConnection {
      * @param {Buffer} data The octets
      */
     trace(direction: 'in' | 'out', data: Buffer): void {
+        this.server.stats.bytes[direction] += data.length;
+        if (this.store) {
+            this.store.stats.bytes[direction] += data.length;
+        }
         if (this.server.listenerCount('trace')) {
             this.server.emit('trace', { session: this.sessionNumber, direction, data });
         }
@@ -2618,6 +2630,9 @@ class IMAPConnection {
         this.username = user;
         this.store = store;
         store.sessions.add(this);
+        this.server.stats.logins++;
+        store.stats.logins++;
+        store.stats.connections++;
         return true;
     }
 
@@ -2641,6 +2656,20 @@ class IMAPConnection {
      */
     inStore<T>(fn: () => T): T {
         return this.store ? this.server.withStore(this.store, fn) : fn();
+    }
+
+    /**
+     * Tells if the traffic of the session goes to the console: with the `debug` option, and with `debugUser` only once
+     * the session logged in as a user that matches it (a name or a pattern with `*` and `?`)
+     *
+     * @return {Boolean} true to write the traffic
+     */
+    isDebugging(): boolean {
+        const filter = this.options.debugUser;
+        if (!this.options.debug || !filter) {
+            return !!this.options.debug;
+        }
+        return !!this.username && userMatches(filter, this.username);
     }
 
     /**
@@ -2732,6 +2761,9 @@ class IMAPConnection {
 
         if (chunk && chunk.length) {
             this.trace('in', chunk);
+            if (this.options.debugUser && this.isDebugging()) {
+                console.log('RECV: %s', chunk.toString('binary').replace(/\r?\n$/, ''));
+            }
         }
 
         // everything in one read arrived before anything this read causes to be sent
@@ -3478,6 +3510,10 @@ class IMAPConnection {
 
         if (this._commandStart && parsed && response.tag === this._commandStart.tag && parsed.tag === response.tag) {
             this.commandCompleted(String(response.command || '').toUpperCase());
+        } else if (response.tag !== '*' && response.tag !== '+' && ['OK', 'NO', 'BAD'].includes(String(response.command || '').toUpperCase())) {
+            // a tagged response to a command that never ran (a parse error, a refused state or pipelining), counted
+            // without a latency
+            this.countCommand(String(response.command).toUpperCase(), null);
         }
 
         // No need to display this response to user
@@ -3588,7 +3624,7 @@ class IMAPConnection {
             }
             compiled = response.tag + ' NO [SERVERBUG] Failed to compile response';
         }
-        if (this.options.debug) {
+        if (this.isDebugging()) {
             console.log('SEND: %s', compiled);
         }
         return compiled + '\r\n';
@@ -3953,6 +3989,7 @@ class IMAPConnection {
         const start = this._commandStart as CommandStart;
         this._commandStart = null;
         const server = this.server;
+        this.countCommand(status, performance.now() - start.at);
         if (!server.listenerCount('command') && !server.listenerCount('session')) {
             return;
         }
@@ -3961,6 +3998,19 @@ class IMAPConnection {
         const authenticated = (state: ConnectionState) => state === 'Authenticated' || state === 'Selected';
         if (authenticated(start.state) !== authenticated(this.state) && this.state !== 'Logout') {
             this.emitSession(authenticated(this.state) ? 'login' : 'logout');
+        }
+    }
+
+    /**
+     * Counts a command in the stats of the server and of the store of the session
+     *
+     * @param {String} status OK, NO or BAD
+     * @param {Number|null} ms Milliseconds the command took, null for a command that never ran
+     */
+    countCommand(status: string, ms: number | null): void {
+        this.server.stats.command(status, ms);
+        if (this.store) {
+            this.store.stats.command(status, ms);
         }
     }
 
@@ -4054,7 +4104,7 @@ class IMAPConnection {
         this._runningCommand = element;
         const options = this.server.getCommandOptions(command);
         // the session events of the command are worked out when its tagged response goes out, see commandCompleted
-        this._commandStart = { tag: element.parsed.tag, command, state: this.state };
+        this._commandStart = { tag: element.parsed.tag, command, state: this.state, at: performance.now() };
         let done = false;
         const next = () => {
             if (done) {
