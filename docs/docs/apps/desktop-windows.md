@@ -62,7 +62,7 @@ Then:
 The banner at the top shows whether the server runs, and where. Stop and Start turn it off and on, and Apply Changes restarts it with edited settings. Mailboxes are kept over a restart.
 
 - **Connection:** the address to listen on, `127.0.0.1` for this computer only or `0.0.0.0` for all network interfaces (to test from a phone, a virtual machine or another computer; Windows Firewall asks to allow it), and the IMAP, IMAPS and SMTP ports. IMAPS and SMTP can be turned off.
-- **Test accounts:** the user names and passwords IMAP accepts. All accounts see the same mailboxes.
+- **Test accounts:** the user names and passwords IMAP accepts. Every account has mailboxes of its own (since ImapKit Desktop 0.5, with ImapKit 6), the Messages page shows one account at a time.
   The tabs on the right change how the server behaves:
 
 - **Extensions:** the capabilities the server advertises. Turn an extension off to see how a client copes without it, select one to read what it does. See [Extensions](../extensions/overview.md).
@@ -100,6 +100,8 @@ The ID token names the account by its user name, and email clients log in with i
 
 ![The Connections page with an IMAP session in IDLE and its protocol log](/img/desktop/connections.png)
 
+Next to the Sessions heading the page shows the IMAP counters of ImapKit: commands with how many got `NO` and `BAD`, the 95th percentile of the command latency, logins and the traffic in and out.
+
 The upper list has the IMAP and SMTP sessions, with the user, the state, the selected mailbox and whether the connection is encrypted. Closed sessions stay in the list, grayed out, until you clear them.
 
 The lower list is the protocol log of the selected session, or of all sessions. The log shows the plain protocol also when the connection uses TLS or COMPRESS. Client lines are blue, server lines black, and changes you make in the app (a message deleted or marked read) are logged between them in green, so you can see the notifications the server then sends to the clients.
@@ -111,7 +113,7 @@ The lower list is the protocol log of the selected session, or of all sessions. 
 
 ## The Messages page
 
-The Messages page is a mail reader in the style of Outlook Express. The folder tree has the mailboxes of the server under Local Folders, and the Outbox. Changes that clients make show up right away, and the changes you make here reach connected clients like changes by another client would.
+The Messages page is a mail reader in the style of Outlook Express. The Account box above the folder tree picks the test account to show, the folder tree has the mailboxes of that account under Local Folders, and the Outbox. Changes that clients make show up right away, and the changes you make here reach connected clients like changes by another client would.
 
 - Select a message to read it. HTML messages are shown in a sandbox: scripts do not run and pictures from the internet are blocked until you click the yellow bar above the message.
 - The toolbar and the right-click menu mark messages read or unread, flag, move and delete them, and show the source of a message.
@@ -126,7 +128,7 @@ The Messages page is a mail reader in the style of Outlook Express. The folder t
 
 What happens to mail that arrives over SMTP depends on whether the client logged in:
 
-- **Without a login** the mail counts as incoming mail and is delivered to the **Inbox**, like mail from the internet would be.
+- **Without a login** the mail counts as incoming mail and is delivered to the **Inbox** of the test account a recipient names (its user name, or the part of the address before `@`), else of the first test account, like mail from the internet would be.
 - **With a login** (any user name and password work) the client is sending mail, like through the submission server of a mail provider. The message goes to the **Outbox** with its SMTP envelope, Bcc recipients included, and is not delivered anywhere.
 
 So an app under test can send real mail through ImapKit Desktop and you can check what it sent, without any message leaving your computer. Deliver to, in the right-click menu of an Outbox message, moves it into a mailbox as if the mail had arrived there, and Empty Outbox, in the right-click menu of the Outbox, deletes everything in it.
