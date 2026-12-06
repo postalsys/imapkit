@@ -57,6 +57,8 @@ jobs:
             - run: npm ci
             - name: Type check
               run: npm run typecheck
+            - name: Test the playground
+              run: npm test
             - name: Build website
               run: npm run build
             - name: Upload artifact

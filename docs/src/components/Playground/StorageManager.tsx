@@ -3,7 +3,7 @@ import type { DragEvent, KeyboardEvent, MouseEvent, ReactNode } from 'react';
 import clsx from 'clsx';
 import { decodeMailboxName, encodeMailboxName, fileName, formatSize, looksLikeMessage, summarize } from './mail';
 import type { MessageSummary } from './mail';
-import { USERS } from './session';
+import { USERS, messageKey } from './accounts';
 import type { Control, ImapServer, MailboxInfo, MessageInfo } from './session';
 import styles from './styles.module.css';
 
@@ -280,8 +280,7 @@ export default function StorageManager(props: {
             return [];
         }
         return control.listMessages(current.path).map(message => {
-            // the accounts have the same UIDVALIDITY values, the account keeps their messages apart
-            const key = props.account + '/' + current.uidvalidity + '/' + current.path + '/' + message.uid;
+            const key = messageKey(props.account, current.uidvalidity, current.path, message.uid);
             let summary = summaries.current.get(key);
             if (!summary) {
                 summary = summarize(control.getMessage(current.path, message.uid).raw as Uint8Array);
@@ -697,7 +696,7 @@ export default function StorageManager(props: {
 
                 {single && (
                     <MessagePreview
-                        key={props.account + '/' + path + '/' + single.uid}
+                        key={messageKey(props.account, current?.uidvalidity || 0, path, single.uid)}
                         control={control}
                         path={path}
                         row={single}

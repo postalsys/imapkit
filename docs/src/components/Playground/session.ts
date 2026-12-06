@@ -63,15 +63,6 @@ export interface Control {
     account(user: string): Control;
 }
 
-/** The users of the playground server, each with a mailbox tree of its own (a copy of the sample storage) */
-export const USERS: Record<string, { password: string; xoauth2: { accessToken: string } }> = {
-    testuser: { password: 'testpass', xoauth2: { accessToken: 'testtoken' } },
-    alice: { password: 'alicepass', xoauth2: { accessToken: 'alicetoken' } }
-};
-
-/** The second account, for the login hints */
-export const SECOND_USER = 'alice';
-
 export interface ImapServer {
     connect(options?: { secure?: boolean }): MemorySocket;
     close(callback?: () => void): void;
