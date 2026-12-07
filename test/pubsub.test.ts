@@ -84,6 +84,32 @@ describe('Cloud Pub/Sub and service accounts', () => {
         assert.strictEqual((await call(user.access_token, 'PUT', `/v1/${TOPIC}`, {})).status, 403, 'no pubsub scope');
     });
 
+    it('a held pull whose client went away takes nothing, so the next pull gets the message at once', async () => {
+        const token = (await grant()).body.access_token;
+        const topic = 'projects/conformance-1/topics/abandoned';
+        const subscription = 'projects/conformance-1/subscriptions/abandoned-pull';
+        await call(token, 'PUT', `/v1/${topic}`, {});
+        await call(token, 'PUT', `/v1/${subscription}`, { topic, ackDeadlineSeconds: 600 });
+
+        // a client holds a pull and gives up on it
+        const abandoned = new AbortController();
+        const held = fetch(ctx.issuer + `/v1/${subscription}:pull`, {
+            method: 'POST',
+            headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
+            body: JSON.stringify({ maxMessages: 10, returnImmediately: false }),
+            signal: abandoned.signal
+        }).catch(err => err);
+        await new Promise(resolve => setTimeout(resolve, 100));
+        abandoned.abort();
+        await held;
+        await new Promise(resolve => setTimeout(resolve, 100));
+
+        await call(token, 'POST', `/v1/${topic}:publish`, { messages: [{ data: Buffer.from('after the abandoned pull').toString('base64') }] });
+        const pulled = (await call(token, 'POST', `/v1/${subscription}:pull`, { maxMessages: 10, returnImmediately: true })).body;
+        assert.strictEqual(pulled.receivedMessages?.length, 1, 'the message was not hidden by the abandoned pull');
+        assert.strictEqual(pulled.receivedMessages[0].deliveryAttempt, 1);
+    });
+
     it('publishes a Gmail change to a watched topic, and a held pull wakes up for it', async () => {
         const token = (await grant()).body.access_token;
         await call(token, 'PUT', `/v1/${TOPIC}`, {});

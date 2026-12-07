@@ -80,8 +80,17 @@ export async function handlePubSub(server: IMAPServer, provider: OAuthProvider, 
             case 'DELETE subscriptions':
                 pubsub.deleteSubscription(name);
                 return { status: 200, body: {} };
-            case 'POST subscriptions:pull':
-                return { status: 200, body: await pubsub.pull(name, body) };
+            case 'POST subscriptions:pull': {
+                // a held pull ends when its client disconnects, taking nothing
+                const gone = new AbortController();
+                const onClose = () => gone.abort();
+                req.socket.once('close', onClose);
+                try {
+                    return { status: 200, body: await pubsub.pull(name, body, gone.signal) };
+                } finally {
+                    req.socket.off('close', onClose);
+                }
+            }
             case 'POST subscriptions:acknowledge':
                 return { status: 200, body: pubsub.acknowledge(name, body) };
         }

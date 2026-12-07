@@ -256,12 +256,19 @@ export class PubSub {
         return out;
     }
 
-    /** Pulls messages; with returnImmediately false, waits for one up to pullWait */
-    async pull(name: string, body: Record<string, any>): Promise<Record<string, unknown>> {
+    /**
+     * Pulls messages; with returnImmediately false, waits for one up to pullWait. A pull whose client went away
+     * (signal aborted) takes nothing, as on Pub/Sub, so a message published meanwhile is not hidden until its ack
+     * deadline by a delivery nobody receives
+     */
+    async pull(name: string, body: Record<string, any>, signal?: AbortSignal): Promise<Record<string, unknown>> {
         const subscription = this.requireSubscription(name);
         const max = Number(body.maxMessages);
         if (!Number.isInteger(max) || max < 1 || max > MAX_MESSAGES) {
             throw new PubSubError(400, 'INVALID_ARGUMENT', 'Invalid maxMessages: it must be between 1 and 1000.');
+        }
+        if (signal?.aborted) {
+            return {};
         }
         let received = this.take(subscription, max);
         if (!received.length && body.returnImmediately !== true && this.pullWait > 0) {
@@ -271,11 +278,13 @@ export class PubSub {
                 function done() {
                     clearTimeout(timer);
                     subscription.waiters.delete(done);
+                    signal?.removeEventListener('abort', done);
                     resolve();
                 }
                 subscription.waiters.add(done);
+                signal?.addEventListener('abort', done, { once: true });
             });
-            received = this.subscriptions.has(name) ? this.take(subscription, max) : [];
+            received = this.subscriptions.has(name) && !signal?.aborted ? this.take(subscription, max) : [];
         }
         return received.length ? { receivedMessages: received } : {};
     }
