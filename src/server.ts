@@ -23,6 +23,8 @@ import { createJournal } from './journal.js';
 import { attachChangeLog } from './change-log.js';
 import { trackMailboxIds } from './oauth/mailbox-ids.js';
 import { deliverNotifications } from './graph/subscriptions.js';
+import { PubSub } from './pubsub/pubsub.js';
+import { publishGmailChanges } from './gmail/routes.js';
 import { SmtpScript } from './smtp-script.js';
 import type { Journal, ImapJournalEntry } from './journal.js';
 import type { ChangeLog } from './change-log.js';
@@ -256,6 +258,8 @@ class IMAPServer extends Stream {
     declare journal: Journal | null;
     /** the change log of the `changeLog` option (src/change-log.ts), null without it */
     declare changeLog: ChangeLog | null;
+    /** the Cloud Pub/Sub emulator of `oauth.google` (src/pubsub/pubsub.ts), null without it */
+    declare pubsub: PubSub | null;
     /** the scripted replies of the SMTP listener, from the `smtpScript` option or REST */
     declare smtpScript: SmtpScript;
     /** the debugUser option compiled, see IMAPConnection#isDebugging() */
@@ -386,6 +390,10 @@ class IMAPServer extends Stream {
         }
         if (microsoft) {
             deliverNotifications(this);
+        }
+        this.pubsub = google ? new PubSub({ pullWait: this.options.oauth && this.options.oauth.pubsubPullWait }) : null;
+        if (this.pubsub) {
+            publishGmailChanges(this);
         }
         try {
             this.smtpScript = new SmtpScript(this.options.smtpScript);
@@ -763,6 +771,10 @@ class IMAPServer extends Stream {
      * @return {Promise} resolves when the server is closed
      */
     stop(): Promise<void> {
+        // held Pub/Sub pulls answer at once, so the HTTP server of the provider can close
+        if (this.pubsub) {
+            this.pubsub.close();
+        }
         return this.control.shutdown({ graceful: false });
     }
 

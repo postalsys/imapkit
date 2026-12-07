@@ -16,6 +16,7 @@ import type { OAuthProvider, AuthorizeResult, JsonResult, PendingRequest } from 
 import { isLoopback, readRaw } from '../rest.js';
 import { googleUserinfo, handleGmail } from '../gmail/routes.js';
 import { handleGraph } from '../graph/routes.js';
+import { handlePubSub } from '../pubsub/routes.js';
 
 // a form of a mail client sign-in is small, larger bodies are refused
 const BODY_LIMIT = 64 * 1024;
@@ -206,6 +207,9 @@ function createOAuthServer(
         }
         if (provider.options.google) {
             // Google's own paths for the same endpoints, and the Gmail API
+            if (url.pathname.startsWith('/v1/projects/')) {
+                return sendAnswer(res, await handlePubSub(provider.server, provider, req, url));
+            }
             if (/^\/(upload\/)?gmail\/v1\//.test(url.pathname)) {
                 return sendAnswer(res, await handleGmail(provider.server, provider, req, url));
             }

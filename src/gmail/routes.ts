@@ -11,6 +11,7 @@ import type http from 'node:http';
 import { getMessageData, parseTree, partsOf } from '../mimeparser.js';
 import type { IMAPServer } from '../server.js';
 import type { Message } from '../types.js';
+import type { MailStore } from '../mail-store.js';
 import type { OAuthProvider } from '../oauth/provider.js';
 import { readRaw } from '../rest.js';
 import { GmailView, SYSTEM_LABELS, FLAG_LABELS } from './view.js';
@@ -709,6 +710,17 @@ class GmailApi {
         if (typeof body.topicName !== 'string' || !/^projects\/[^/]+\/topics\/[^/]+$/.test(body.topicName)) {
             throw invalid('Invalid topicName');
         }
+        // like Gmail, a watch needs a topic it may publish to
+        const pubsub = this.server.pubsub;
+        if (!pubsub || !pubsub.topics.has(body.topicName)) {
+            throw new GmailError(
+                404,
+                `Invalid topicName does not match projects/SOME_PROJECT/topics/SOME_TOPIC: Resource not found (resource=${body.topicName}).`
+            );
+        }
+        if (!pubsub.gmailMayPublish(body.topicName)) {
+            throw new GmailError(403, `Error sending test message to Cloud PubSub ${body.topicName} : User not authorized to perform this action.`);
+        }
         this.view.state.watch = { topicName: body.topicName, labelIds: body.labelIds || [], labelFilterBehavior: body.labelFilterBehavior || 'include' };
         return { status: 200, body: { historyId: String(this.historyId()), expiration: String(Date.now() + 7 * 24 * 3600 * 1000) } };
     }
@@ -826,7 +838,8 @@ export async function handleGmail(server: IMAPServer, provider: OAuthProvider, r
         const token = /^Bearer\s+(\S+)$/i.exec(req.headers.authorization || '')?.[1];
         const record = token ? provider.tokens.get(token) : undefined;
         const problem = provider.tokenProblem(record);
-        if (!record || problem) {
+        // a service account's own token (no `sub`) has no mailbox
+        if (!record || problem || record.serviceAccount) {
             throw new GmailError(
                 401,
                 'Request had invalid authentication credentials. Expected OAuth 2 access token, login cookie or other valid authentication credential.',
@@ -898,4 +911,22 @@ export function googleUserinfo(provider: OAuthProvider, authorization: string | 
             ...(claims.name ? { name: claims.name } : {})
         }
     };
+}
+
+/**
+ * Publishes `{ emailAddress, historyId }` to the topic of an account's watch for every change of the account, as
+ * Gmail does, while Gmail may publish to it
+ *
+ * @param server IMAP server with the Pub/Sub emulator
+ */
+export function publishGmailChanges(server: IMAPServer): void {
+    server.on('change', (store: MailStore, entry: { id: number }) => {
+        const watch = store.state.gmail && store.state.gmail.watch;
+        const pubsub = server.pubsub;
+        if (!watch || !pubsub || !pubsub.gmailMayPublish(watch.topicName)) {
+            return;
+        }
+        const data = JSON.stringify({ emailAddress: store.user, historyId: entry.id + HISTORY_OFFSET });
+        pubsub.publish(watch.topicName, Buffer.from(data));
+    });
 }

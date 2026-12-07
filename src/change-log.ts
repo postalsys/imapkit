@@ -93,7 +93,10 @@ export function attachChangeLog(server: IMAPServer, options: boolean | ChangeLog
     const record = (store: MailStore, entry: Omit<ChangeEntry, 'id' | 'at'>): void => {
         const log = accountLog(store);
         log.last += 1;
-        log.entries.push(Object.assign({ id: log.last, at: new Date().toISOString() }, entry));
+        const recorded = Object.assign({ id: log.last, at: new Date().toISOString() }, entry);
+        log.entries.push(recorded);
+        // for what follows changes as they happen (the Gmail watch publishing to Pub/Sub)
+        server.emit('change', store, recorded);
         if (log.entries.length > max) {
             log.entries.splice(0, log.entries.length - max);
         }

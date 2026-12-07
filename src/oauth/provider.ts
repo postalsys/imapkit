@@ -54,6 +54,13 @@ export interface OAuthOptions {
     google?: boolean | undefined;
     /** Entra ID's OAuth paths and the Graph scopes, and Microsoft Graph mail on the same server (src/graph/routes.ts) */
     microsoft?: boolean | undefined;
+    /**
+     * Service accounts for the JWT bearer grant (RFC 7523): the client email to its public key in PEM. An assertion
+     * signed by the key gets an access token of the account itself, or, with a `sub` claim naming a user, of that user
+     */
+    serviceAccounts?: Record<string, string> | undefined;
+    /** how long a Pub/Sub pull that asks to wait is held for a message, in milliseconds (20000 by default) */
+    pubsubPullWait?: number | undefined;
     /** `refuse` (default) answers a request for an unknown scope with invalid_scope, `drop` grants the others */
     unknownScopes?: 'refuse' | 'drop' | undefined;
     /** `offline_access` (default) issues refresh tokens only for that scope, `always` for every code exchange */
@@ -185,6 +192,8 @@ interface TokenRecord {
     rotated: boolean;
     /** when the token was revoked or replaced, prune() forgets it a day later */
     endedAt: number | null;
+    /** a token of a service account itself (the JWT bearer grant without `sub`), which is no user of the server */
+    serviceAccount?: boolean | undefined;
 }
 
 /** What `server.checkAccessToken()` gets from the provider */
@@ -210,6 +219,9 @@ const PROMPT_VALUES = ['none', 'login', 'consent', 'select_account'];
 
 // RFC 6749 section 3.3: scope-token = 1*( %x21 / %x23-5B / %x5D-7E )
 const SCOPE_TOKEN = /^[\x21\x23-\x5b\x5d-\x7e]+$/;
+
+/** The JWT bearer grant type (RFC 7523 section 2.1) */
+const JWT_BEARER = 'urn:ietf:params:oauth:grant-type:jwt-bearer';
 // RFC 7636 section 4.1: code-verifier = 43*128unreserved, the S256 challenge is 43 base64url characters
 const PKCE_VALUE = /^[A-Za-z0-9\-._~]{43,128}$/;
 
@@ -991,6 +1003,13 @@ class OAuthProvider {
             }
             return tokenError(fault.error || 'server_error', fault.description || 'Queued token fault ' + fault.id, fault.status || 400);
         }
+        if (grant === JWT_BEARER) {
+            // the assertion is the client's credential (RFC 7523 section 2.1), no client authentication
+            const result = this.jwtBearer(p);
+            const body = result.body as Record<string, string>;
+            this.emit('token', { grant, client: null, result: result.status === 200 ? 'ok' : body.error, description: body.error_description });
+            return result;
+        }
         const auth = this.authenticateClient(p, authorization);
         if ('status' in auth) {
             return auth;
@@ -1004,7 +1023,7 @@ class OAuthProvider {
         } else if (grant === 'refresh_token') {
             result = this.refresh(client, p);
         } else {
-            result = tokenError('unsupported_grant_type', 'Supported grant types: authorization_code, refresh_token');
+            result = tokenError('unsupported_grant_type', 'Supported grant types: authorization_code, refresh_token, ' + JWT_BEARER);
         }
         const body = result.body as Record<string, string>;
         this.emit('token', { grant: grant || null, client: client.id, result: result.status === 200 ? 'ok' : body.error, description: body.error_description });
@@ -1360,6 +1379,69 @@ class OAuthProvider {
     }
 
     /**
+     * The JWT bearer grant of a service account (RFC 7523 section 2.1, Google's service account flow): an RS256
+     * assertion from a client email of the `serviceAccounts` option, signed with its key, for this token endpoint or
+     * Google's, not expired. Without `sub` the token is the service account's own; `sub` names the user it acts for
+     */
+    jwtBearer(p: Record<string, string>): JsonResult {
+        const accounts = this.options.serviceAccounts || {};
+        const parts = (p.assertion || '').split('.');
+        if (parts.length !== 3) {
+            return tokenError('invalid_grant', 'The assertion is not a JWT');
+        }
+        let header: Record<string, unknown>;
+        let claims: Record<string, any>;
+        try {
+            header = JSON.parse(Buffer.from(parts[0], 'base64url').toString('utf-8'));
+            claims = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf-8'));
+        } catch {
+            return tokenError('invalid_grant', 'The assertion is not a JWT');
+        }
+        const key = typeof claims.iss === 'string' && Object.hasOwn(accounts, claims.iss) ? accounts[claims.iss] : null;
+        if (header.alg !== 'RS256' || !key) {
+            return tokenError('invalid_grant', 'Invalid JWT: the issuer is no service account of the server, or the algorithm is not RS256');
+        }
+        const signed = crypto.verify('RSA-SHA256', Buffer.from(parts[0] + '.' + parts[1]), key, Buffer.from(parts[2], 'base64url'));
+        if (!signed) {
+            return tokenError('invalid_grant', 'Invalid JWT Signature.');
+        }
+        const now = Math.floor(this.nowMs() / 1000);
+        const audiences = [this.issuer + '/token', 'https://oauth2.googleapis.com/token'];
+        if (!audiences.includes(claims.aud)) {
+            return tokenError('invalid_grant', 'Invalid JWT: the audience is not this token endpoint');
+        }
+        if (typeof claims.exp !== 'number' || claims.exp <= now || typeof claims.iat !== 'number' || claims.iat > now + 60 || claims.exp - claims.iat > 3600) {
+            return tokenError('invalid_grant', 'Invalid JWT: Token must be a short-lived token (60 minutes) and in a reasonable timeframe');
+        }
+        const scope = String(claims.scope || '')
+            .split(' ')
+            .filter(Boolean);
+        const unknown = scope.filter(token => !Object.hasOwn(this.scopes, token));
+        if (!scope.length || unknown.length) {
+            return tokenError('invalid_scope', unknown.length ? 'Unknown scope ' + unknown.join(' ') : 'The assertion names no scope');
+        }
+        if (claims.sub !== undefined && !this.server.getUser(claims.sub)) {
+            return tokenError('invalid_grant', 'Invalid email or User ID');
+        }
+        const accessToken = randomToken();
+        const service = claims.sub === undefined;
+        this.tokens.set(accessToken, {
+            token: accessToken,
+            type: 'access',
+            clientId: claims.iss,
+            user: service ? claims.iss : claims.sub,
+            scope,
+            grantId: randomToken(),
+            expiresAt: this.nowMs() + this.accessTokenTtl * 1000,
+            revoked: false,
+            rotated: false,
+            endedAt: null,
+            ...(service ? { serviceAccount: true } : {})
+        });
+        return { status: 200, body: { access_token: accessToken, token_type: 'Bearer', expires_in: this.accessTokenTtl } };
+    }
+
+    /**
      * Why an access token can not be used
      *
      * @return {String|null} "expired", "revoked" ..., null for a usable token
@@ -1374,7 +1456,7 @@ class OAuthProvider {
         if (record.expiresAt !== null && record.expiresAt <= this.nowMs()) {
             return 'expired';
         }
-        if (!this.server.getUser(record.user)) {
+        if (!record.serviceAccount && !this.server.getUser(record.user)) {
             return 'for a user that does not exist any more';
         }
         return null;
@@ -1394,7 +1476,7 @@ class OAuthProvider {
             return null;
         }
         let result: TokenCheck;
-        const problem = this.tokenProblem(record);
+        const problem = record.serviceAccount ? 'of a service account, which has no mailbox' : this.tokenProblem(record);
         if (problem) {
             result = { error: 'invalid_token', reason: 'the access token is ' + problem };
         } else if (username !== undefined && username !== record.user) {

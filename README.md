@@ -574,6 +574,12 @@ const server = imapkit({
 - Each scope allows what Google documents for it: `https://mail.google.com/` everything, `gmail.modify` all but permanent deletion, `gmail.readonly` every read, `gmail.metadata` reads without message content or search, `gmail.send` and `gmail.compose` sending (compose also drafts), `gmail.insert` adding messages, `gmail.labels` the labels.
 - Not like Gmail yet: trash moves a message to Trash without remembering its user labels (untrash puts it in All Mail), and page tokens are offsets, so a message deleted between two pages moves the next page by one. Errors have Google's shape (`{ error: { code, message, errors, status } }`).
 
+### Cloud Pub/Sub and service accounts
+
+With `oauth.google`, the same server also answers as Cloud Pub/Sub under `/v1/projects/{project}/`: topics (create, get, delete, `getIamPolicy`, `setIamPolicy`, `publish`) and pull subscriptions (create, get, patch, delete, `pull`, `acknowledge`), for a token with the `pubsub` or `cloud-platform` scope. `users.watch` needs a topic whose policy grants `serviceAccount:gmail-api-push@system.gserviceaccount.com` the `roles/pubsub.publisher` role, as on Google, and then publishes `{ emailAddress, historyId }` there for every change of the account. A pull with `returnImmediately: false` is held until a message arrives or `oauth.pubsubPullWait` milliseconds pass (20,000 by default); an unacknowledged message comes again after its ack deadline.
+
+`oauth.serviceAccounts` maps service account emails to their public keys in PEM for the JWT bearer grant (RFC 7523, Google's service account flow): an RS256 assertion from the account, for this token endpoint or `https://oauth2.googleapis.com/token`, gets an access token of the account itself, or of the user its `sub` names (domain-wide delegation). The account's own token reads no mailbox.
+
 ## Microsoft Graph mail
 
 With `oauth: { microsoft: true }`, the HTTP server of the OAuth provider also answers as Entra ID and Microsoft Graph: the sign-in paths of any tenant (`/{tenant}/oauth2/v2.0/authorize` and `/token`), the Graph mail scopes (`Mail.Read`, `Mail.ReadWrite`, `Mail.ReadBasic`, `Mail.Send`, `User.Read` ..., short or with the `https://graph.microsoft.com/` prefix), and Graph mail under `/v1.0/me/` and `/v1.0/users/{the token's user}/`. Both options can be on at once.

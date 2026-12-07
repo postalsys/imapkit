@@ -11,6 +11,7 @@ export const GOOGLE_SCOPES: Record<string, string> = {
     'https://www.googleapis.com/auth/gmail.insert': 'Add emails into your Gmail mailbox',
     'https://www.googleapis.com/auth/gmail.labels': 'See and edit your email labels',
     'https://www.googleapis.com/auth/pubsub': 'View and manage Pub/Sub topics and subscriptions',
+    'https://www.googleapis.com/auth/cloud-platform': 'See, edit, configure and delete your Google Cloud data',
     'https://www.googleapis.com/auth/userinfo.email': 'See your primary email address',
     'https://www.googleapis.com/auth/userinfo.profile': 'See your personal info',
     email: 'See your primary email address',

@@ -712,7 +712,7 @@ export async function handleGraph(server: IMAPServer, provider: OAuthProvider, r
         const segments = splitPath(url.pathname);
         const token = /^Bearer\s+(\S+)$/i.exec(req.headers.authorization || '')?.[1];
         const record = token ? provider.tokens.get(token) : undefined;
-        if (!record || provider.tokenProblem(record)) {
+        if (!record || provider.tokenProblem(record) || record.serviceAccount) {
             throw new GraphError(401, 'InvalidAuthenticationToken', 'Access token validation failure. Invalid audience.');
         }
         const scopes = record.scope.map(shortScope);
