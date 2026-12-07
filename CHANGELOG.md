@@ -1,5 +1,17 @@
 # Changelog
 
+## [6.2.0](https://github.com/postalsys/imapkit/compare/v6.1.0...v6.2.0) (2026-12-07)
+
+
+### Features
+
+* drafts.create, get, update and delete in the Gmail emulator ([f9eb507](https://github.com/postalsys/imapkit/commit/f9eb507b612560d2781aa8caefaa31a66bfbe7af))
+
+
+### Bug Fixes
+
+* a held Pub/Sub pull whose client disconnected takes nothing ([76bddb2](https://github.com/postalsys/imapkit/commit/76bddb291c6c9f734581161b5c245627fa7e238e))
+
 ## [6.1.0](https://github.com/postalsys/imapkit/compare/v6.0.0...v6.1.0) (2026-12-07)
 
 
