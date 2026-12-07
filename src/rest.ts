@@ -433,8 +433,8 @@ function getRoutes(server: IMAPServer, streams: Set<http.ServerResponse> = new S
         {
             method: 'GET',
             path: '/v1/mailboxes/{path}/messages/{uid}',
-            summary: 'A message with its base64 source',
-            handler: ({ params }) => messageJson(control.getMessage(params.path, toUid(params.uid)))
+            summary: 'A message with its base64 source (?structure=true adds its BODYSTRUCTURE and the tree of its parts)',
+            handler: ({ params, query }) => messageJson(control.getMessage(params.path, toUid(params.uid), { structure: query.get('structure') === 'true' }))
         },
         {
             method: 'DELETE',

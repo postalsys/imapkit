@@ -1,6 +1,7 @@
 import { getMessageData, resolveNode, embeddedMessage, headerSection, render } from '../../mimeparser.js';
 import type { MimeNode } from '../../mimeparser.js';
 import bodystructure from '../../bodystructure.js';
+import { fetchBodystructure } from '../../message-structure.js';
 import envelope from '../../envelope.js';
 import type { Attribute, FetchHandler, IMAPConnection, Message } from '../../types.js';
 
@@ -24,11 +25,7 @@ fetchHandlers.FLAGS = function (connection: IMAPConnection, message: Message) {
 };
 
 fetchHandlers.BODYSTRUCTURE = function (connection: IMAPConnection, message: Message) {
-    return bodystructure(getMessageData(message).tree, {
-        upperCaseKeys: true,
-        skipContentLocation: true,
-        messageGlobal: connection.messageGlobal
-    });
+    return fetchBodystructure(message, connection.messageGlobal);
 };
 
 fetchHandlers.ENVELOPE = function (connection: IMAPConnection, message: Message) {

@@ -97,26 +97,33 @@ Returns the messages ordered by UID. Throws `NONEXISTENT` for a mailbox that doe
 ### getMessage(path, uid, options)
 
 ```typescript
-getMessage(path: string, uid: number, options?: { raw?: boolean }): MessageInfo
+getMessage(path: string, uid: number, options?: { raw?: boolean; structure?: boolean }): MessageInfo
 ```
 
-Describes one message. Unlike `listMessages()`, the source is included unless `raw` is `false`.
+Describes one message. Unlike `listMessages()`, the source is included unless `raw` is `false`. With `structure: true` it also has the message's BODYSTRUCTURE, exactly as a `FETCH BODYSTRUCTURE` sends it, and the same data as a tree of parts with their section numbers (RFC 3501 section 6.4.5), for tools that show a message the way IMAP sees it.
 
 A `MessageInfo` has these fields:
 
-| Field          | Type       | Description                                           |
-| -------------- | ---------- | ----------------------------------------------------- |
-| `uid`          | `number`   | UID                                                   |
-| `flags`        | `string[]` | flags, without `\Recent` (which belongs to a session) |
-| `internaldate` | `string`   | internal date as an RFC 3501 date-time string         |
-| `size`         | `number`   | size of the source in octets (RFC822.SIZE)            |
-| `modseq`       | `number`   | only with CONDSTORE (or QRESYNC) loaded               |
-| `emailId`      | `string`   | only with OBJECTID loaded                             |
-| `threadId`     | `string`   | only with OBJECTID loaded                             |
-| `raw`          | `Buffer`   | the source, only when asked for                       |
+| Field           | Type            | Description                                           |
+| --------------- | --------------- | ----------------------------------------------------- |
+| `uid`           | `number`        | UID                                                   |
+| `flags`         | `string[]`      | flags, without `\Recent` (which belongs to a session) |
+| `internaldate`  | `string`        | internal date as an RFC 3501 date-time string         |
+| `size`          | `number`        | size of the source in octets (RFC822.SIZE)            |
+| `modseq`        | `number`        | only with CONDSTORE (or QRESYNC) loaded               |
+| `emailId`       | `string`        | only with OBJECTID loaded                             |
+| `threadId`      | `string`        | only with OBJECTID loaded                             |
+| `raw`           | `Buffer`        | the source, only when asked for                       |
+| `bodystructure` | `string`        | the BODYSTRUCTURE list, only with `structure`         |
+| `structure`     | `StructurePart` | the parts as a tree, only with `structure`            |
+
+A `StructurePart` has `part` (the section number, `"2.1"`; empty for a multipart that is the body of a message, which has no number of its own, and `"1"` for the body of a single part message), `type` (`"text/plain"`), `parameters` (of the content type, keys lower case), `id`, `description`, `encoding`, `size` and `lines` (of the body, as the BODYSTRUCTURE gives them), `disposition` and `filename`, and `parts`: the parts of a multipart, or the body of an embedded message.
 
 ```javascript
 server.control.getMessage('INBOX', 1);
+
+const { structure } = server.control.getMessage('INBOX', 1, { raw: false, structure: true });
+structure.parts.map(part => `${part.part} ${part.type}`); // ['1 text/plain', '2 message/rfc822', '3 image/png']
 ```
 
 ```javascript
