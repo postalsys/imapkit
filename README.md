@@ -574,6 +574,15 @@ const server = imapkit({
 - Each scope allows what Google documents for it: `https://mail.google.com/` everything, `gmail.modify` all but permanent deletion, `gmail.readonly` every read, `gmail.metadata` reads without message content or search, `gmail.send` and `gmail.compose` sending (compose also drafts), `gmail.insert` adding messages, `gmail.labels` the labels.
 - Not like Gmail yet: trash moves a message to Trash without remembering its user labels (untrash puts it in All Mail), and page tokens are offsets, so a message deleted between two pages moves the next page by one. Errors have Google's shape (`{ error: { code, message, errors, status } }`).
 
+## Microsoft Graph mail
+
+With `oauth: { microsoft: true }`, the HTTP server of the OAuth provider also answers as Entra ID and Microsoft Graph: the sign-in paths of any tenant (`/{tenant}/oauth2/v2.0/authorize` and `/token`), the Graph mail scopes (`Mail.Read`, `Mail.ReadWrite`, `Mail.ReadBasic`, `Mail.Send`, `User.Read` ..., short or with the `https://graph.microsoft.com/` prefix), and Graph mail under `/v1.0/me/` and `/v1.0/users/{the token's user}/`. Both options can be on at once.
+
+- Mailboxes are mail folders. Well-known names resolve to INBOX and the special-use mailboxes (`inbox`, `sentitems` \\Sent, `deleteditems` \\Trash, `drafts`, `junkemail` \\Junk, `archive`). A folder id stays with its mailbox through a rename (whatever renamed it) and is never given to another mailbox. A message id names the folder, the UIDVALIDITY and the UID, so a move gives a message a new id, as on Graph without immutable ids.
+- Routes: the user, mailFolders (list, get, childFolders, delta, create, rename, move, delete), messages of a folder or of every folder (`$filter`, `$search`, `$select`, `$top`, `$skip`, `$orderby` by receivedDateTime, `$count`, `$expand=attachments`, the `Prefer: outlook.body-content-type` header), a message (get, `$value`, update `isRead` / `flag` / `categories`, move, copy, delete to Deleted Items, permanentDelete), attachments (get, `$value`). Categories are the IMAP keywords of a message.
+- `$filter` takes comparisons (eq, ne, gt, ge, lt, le), `contains()`, `categories/any(c:c eq '...')`, and, or, not and parentheses; an unknown property is a 400. Paging links name `https://graph.microsoft.com`.
+- Not built yet: sendMail, drafts, `$batch` and change subscriptions.
+
 ## Scripted SMTP replies
 
 The SMTP listener accepts every message unless a rule says otherwise. Rules (the `smtpScript` option, `--smtp-script=<file>`, `server.smtpScript.add()` or `POST /v1/smtp/rules`) make it refuse a connection, a login, a sender, a recipient or a message with a chosen reply code, to test how a client handles greylisting, rejections and a server that hangs up:

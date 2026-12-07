@@ -1,4 +1,4 @@
-/** The Google scopes of the `oauth.google` option, kept apart so the OAuth provider can read them without the routes */
+/** The Google and Microsoft scopes of the `oauth.google` and `oauth.microsoft` options, apart from the routes so the provider reads them without them */
 
 /** Gmail scopes the provider knows with `oauth.google`, and what the consent page says about them */
 export const GOOGLE_SCOPES: Record<string, string> = {
@@ -16,3 +16,22 @@ export const GOOGLE_SCOPES: Record<string, string> = {
     email: 'See your primary email address',
     profile: 'See your personal info'
 };
+
+/** The Microsoft Graph scopes of the `oauth.microsoft` option */
+export const MICROSOFT_SCOPES: Record<string, string> = Object.fromEntries(
+    [
+        'Mail.Read',
+        'Mail.ReadWrite',
+        'Mail.ReadBasic',
+        'Mail.Send',
+        'User.Read',
+        'MailboxSettings.Read',
+        'IMAP.AccessAsUser.All',
+        'SMTP.Send',
+        '.default'
+    ].flatMap(name => [
+        [name, 'Microsoft Graph ' + name],
+        ['https://graph.microsoft.com/' + name, 'Microsoft Graph ' + name],
+        ['https://outlook.office.com/' + name, 'Outlook ' + name]
+    ])
+);

@@ -21,7 +21,7 @@ import { MailStore, storeSettingError } from './mail-store.js';
 import { Stats } from './stats.js';
 import { createJournal } from './journal.js';
 import { attachChangeLog } from './change-log.js';
-import { trackLabelIds } from './gmail/routes.js';
+import { trackMailboxIds } from './oauth/mailbox-ids.js';
 import { SmtpScript } from './smtp-script.js';
 import type { Journal, ImapJournalEntry } from './journal.js';
 import type { ChangeLog } from './change-log.js';
@@ -376,10 +376,12 @@ class IMAPServer extends Stream {
             }
             this.options.plugins = plugins;
         }
-        const changeLog = this.options.changeLog === undefined && google ? true : this.options.changeLog;
+        // Graph's folder delta reads the change log too
+        const microsoft = !!(this.options.oauth && this.options.oauth.microsoft);
+        const changeLog = this.options.changeLog === undefined && (google || microsoft) ? true : this.options.changeLog;
         this.changeLog = changeLog ? attachChangeLog(this, changeLog) : null;
-        if (google) {
-            trackLabelIds(this);
+        if (google || microsoft) {
+            trackMailboxIds(this);
         }
         try {
             this.smtpScript = new SmtpScript(this.options.smtpScript);

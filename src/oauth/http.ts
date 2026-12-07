@@ -15,6 +15,7 @@ import { consentPage, indexPage, messagePage } from './pages.js';
 import type { OAuthProvider, AuthorizeResult, JsonResult, PendingRequest } from './provider.js';
 import { isLoopback, readRaw } from '../rest.js';
 import { googleUserinfo, handleGmail } from '../gmail/routes.js';
+import { handleGraph } from '../graph/routes.js';
 
 // a form of a mail client sign-in is small, larger bodies are refused
 const BODY_LIMIT = 64 * 1024;
@@ -53,7 +54,7 @@ const SECURITY_HEADERS = {
 const CORS_HEADERS = {
     'Access-Control-Allow-Origin': '*',
     'Access-Control-Allow-Headers': 'Authorization, Content-Type',
-    'Access-Control-Allow-Methods': 'GET, POST, OPTIONS'
+    'Access-Control-Allow-Methods': 'GET, POST, PATCH, PUT, DELETE, OPTIONS'
 };
 
 /**
@@ -109,8 +110,18 @@ function sendJson(res: http.ServerResponse, result: JsonResult): void {
  * @param {String} [host] Host header
  * @return {Boolean} true if the form may come from there
  */
-/** A Google API answer: JSON, or no body at all (204) */
-function sendAnswer(res: http.ServerResponse, answer: { status: number; body?: unknown }): void {
+/** A Google or Microsoft API answer: JSON, raw octets ($value, attachments), or no body at all (204) */
+function sendAnswer(res: http.ServerResponse, answer: { status: number; body?: unknown; raw?: Buffer | undefined; contentType?: string | undefined }): void {
+    if (answer.raw) {
+        res.writeHead(answer.status, {
+            ...SECURITY_HEADERS,
+            ...CORS_HEADERS,
+            'Content-Type': answer.contentType || 'application/octet-stream',
+            'Content-Length': answer.raw.length
+        });
+        res.end(answer.raw);
+        return;
+    }
     if (answer.body === undefined) {
         res.writeHead(answer.status, { ...SECURITY_HEADERS, ...CORS_HEADERS });
         res.end();
@@ -179,6 +190,19 @@ function createOAuthServer(
         if (method === 'OPTIONS') {
             res.writeHead(204, { ...CORS_HEADERS, 'Access-Control-Max-Age': '600' });
             return res.end();
+        }
+        if (provider.options.microsoft) {
+            // Entra ID's paths for the same endpoints (any tenant: common, organizations, a tenant id), and Graph mail
+            if (url.pathname.startsWith('/v1.0/')) {
+                return sendAnswer(res, await handleGraph(provider.server, provider, req, url));
+            }
+            const entra = /^\/[^/]+\/oauth2\/v2\.0\/(authorize|token)$/.exec(url.pathname);
+            if (entra && entra[1] === 'authorize' && method === 'GET') {
+                return answerAuthorize(res, provider.authorize(url.searchParams), 302);
+            }
+            if (entra && entra[1] === 'token' && method === 'POST') {
+                return sendJson(res, await provider.token(await readForm(req), req.headers.authorization));
+            }
         }
         if (provider.options.google) {
             // Google's own paths for the same endpoints, and the Gmail API

@@ -26,7 +26,7 @@ export interface MessagePart {
 export const base64url = (data: Buffer | string): string => Buffer.from(data as string, typeof data === 'string' ? 'binary' : undefined).toString('base64url');
 
 /** The header lines of a node as name and value, folding removed, values as they are in the message */
-function headers(node: MimeNode): { name: string; value: string }[] {
+export function headers(node: MimeNode): { name: string; value: string }[] {
     return node.header
         .map(line => line.replace(/\r?\n(?=[ \t])/g, ''))
         .map(line => {
@@ -44,16 +44,16 @@ function headers(node: MimeNode): { name: string; value: string }[] {
         .filter((header): header is { name: string; value: string } => !!header && !!header.name);
 }
 
-const mimeType = (node: MimeNode): string => (node.parsedHeader['content-type'].value || 'text/plain').toLowerCase();
+export const mimeType = (node: MimeNode): string => (node.parsedHeader['content-type'].value || 'text/plain').toLowerCase();
 
-function filename(node: MimeNode): string {
+export function filename(node: MimeNode): string {
     const disposition = node.parsedHeader['content-disposition'];
     const name = (disposition && disposition.params && disposition.params.filename) || node.parsedHeader['content-type'].params?.name;
     return typeof name === 'string' ? name : '';
 }
 
 /** The body of a leaf part with its transfer encoding removed, as octets */
-function decodedBody(node: MimeNode): Buffer {
+export function decodedBody(node: MimeNode): Buffer {
     const encoding = (node.parsedHeader['content-transfer-encoding'] || '').toString().trim().toLowerCase();
     let data = node.body;
     if (encoding === 'base64') {
@@ -62,6 +62,16 @@ function decodedBody(node: MimeNode): Buffer {
         data = decodeQuotedPrintable(data);
     }
     return Buffer.from(data, 'binary');
+}
+
+/** The text of a leaf part: its transfer encoding removed and its charset decoded (latin1 for an unknown one) */
+export function partText(node: MimeNode): string {
+    const charset = node.parsedHeader['content-type'].params?.charset || 'utf-8';
+    try {
+        return new TextDecoder(charset).decode(decodedBody(node));
+    } catch {
+        return decodedBody(node).toString('latin1');
+    }
 }
 
 /** The opaque id users.messages.attachments.get takes: the message and the part */

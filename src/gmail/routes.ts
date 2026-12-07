@@ -10,7 +10,7 @@
 import type http from 'node:http';
 import { getMessageData, parseTree, partsOf } from '../mimeparser.js';
 import type { IMAPServer } from '../server.js';
-import type { Message, MailboxChangeEvent } from '../types.js';
+import type { Message } from '../types.js';
 import type { OAuthProvider } from '../oauth/provider.js';
 import { readRaw } from '../rest.js';
 import { GmailView, SYSTEM_LABELS, FLAG_LABELS } from './view.js';
@@ -20,7 +20,7 @@ import type { MessageFormat } from './resource.js';
 import { SearchError, compileQuery, parseQuery } from './search.js';
 import { HISTORY_TYPES, historyRecords } from './history.js';
 
-import { GOOGLE_SCOPES } from './scopes.js';
+import { GOOGLE_SCOPES } from '../oauth/scopes.js';
 
 export { GOOGLE_SCOPES };
 
@@ -319,7 +319,7 @@ class GmailApi {
             if (typeof body.name !== 'string' || !body.name.trim()) {
                 throw invalid('Invalid label name');
             }
-            // the label keeps its id: trackLabelIds() moves it with the mailbox
+            // the label keeps its id: trackMailboxIds() moves it with the mailbox
             this.server.control.renameMailbox(mailbox.path, body.name);
         }
         return { status: 200, body: this.labelResource(id) };
@@ -936,37 +936,4 @@ export function googleUserinfo(provider: OAuthProvider, authorization: string | 
             ...(claims.name ? { name: claims.name } : {})
         }
     };
-}
-
-/**
- * Keeps the label ids of the accounts with their mailboxes: a renamed mailbox (and the mailboxes below it) keeps its
- * label id, a deleted one gives its id up, whatever renamed or deleted it (the Gmail API, IMAP, the control API)
- *
- * @param server IMAP server
- */
-export function trackLabelIds(server: IMAPServer): void {
-    server.on('mailbox', (event: MailboxChangeEvent) => {
-        const state = server.store && server.store.state.gmail;
-        if (!state || (event.type !== 'rename' && event.type !== 'delete')) {
-            return;
-        }
-        const from = event.type === 'rename' ? event.oldPath : event.path;
-        if (!from) {
-            return;
-        }
-        for (const [path, id] of [...state.labelIds.entries()] as [string, string][]) {
-            const below = path.startsWith(from) && (path.length === from.length || /^[/.]/.test(path.slice(from.length)));
-            if (!below) {
-                continue;
-            }
-            state.labelIds.delete(path);
-            if (event.type === 'rename') {
-                const moved = event.path + path.slice(from.length);
-                state.labelIds.set(moved, id);
-                state.labelPaths.set(id, moved);
-            } else {
-                state.labelPaths.delete(id);
-            }
-        }
-    });
 }
