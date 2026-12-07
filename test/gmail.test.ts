@@ -351,4 +351,55 @@ describe('Gmail API', () => {
         assert.strictEqual((await api('/gmail/v1/users/me/drafts/send', { body: { id: 'r' + draft.body.id } })).status, 400);
         assert.strictEqual((await api(`/gmail/v1/users/me/messages/${draft.body.id}?format=minimal`)).status, 200);
     });
+
+    it('creates, reads, updates, sends and deletes drafts, the draft keeping its id across an update', async () => {
+        const raw = (subject: string) =>
+            Buffer.from(`From: alice@example.com\r\nTo: carol@example.com\r\nSubject: ${subject}\r\n\r\nBody\r\n`).toString('base64url');
+        const created = await api('/gmail/v1/users/me/drafts', { body: { message: { raw: raw('First draft') } } });
+        assert.strictEqual(created.status, 200, JSON.stringify(created.body));
+        const draftId = created.body.id;
+        assert.ok(created.body.message.labelIds.includes('DRAFT'));
+        assert.strictEqual(created.body.message.id, draftId.slice(1));
+
+        const read = await api(`/gmail/v1/users/me/drafts/${draftId}?format=metadata&metadataHeaders=Subject`);
+        assert.strictEqual(read.status, 200);
+        assert.strictEqual(read.body.id, draftId);
+        assert.strictEqual(read.body.message.payload.headers[0].value, 'First draft');
+
+        // an update replaces the message, and the draft keeps its id
+        const updated = await api(`/gmail/v1/users/me/drafts/${draftId}`, { method: 'PUT', body: { message: { raw: raw('Second draft') } } });
+        assert.strictEqual(updated.status, 200, JSON.stringify(updated.body));
+        assert.strictEqual(updated.body.id, draftId);
+        assert.notStrictEqual(updated.body.message.id, created.body.message.id);
+        assert.strictEqual((await api(`/gmail/v1/users/me/messages/${created.body.message.id}`)).status, 404, 'the old message is gone');
+        const listed = (await api('/gmail/v1/users/me/drafts')).body.drafts as { id: string; message: { id: string } }[];
+        assert.deepStrictEqual(
+            listed.find(entry => entry.id === draftId),
+            { id: draftId, message: { id: updated.body.message.id, threadId: updated.body.message.threadId } }
+        );
+
+        // sent by the id it kept
+        const sent = await api('/gmail/v1/users/me/drafts/send', { body: { id: draftId } });
+        assert.strictEqual(sent.status, 200, JSON.stringify(sent.body));
+        assert.ok(sent.body.labelIds.includes('SENT'));
+        assert.strictEqual((await api(`/gmail/v1/users/me/drafts/${draftId}`)).status, 404);
+
+        // a draft deleted is gone, and deleting it again is a 404
+        const other = (await api('/gmail/v1/users/me/drafts', { body: { message: { raw: raw('Throwaway') } } })).body;
+        assert.strictEqual((await api(`/gmail/v1/users/me/drafts/${other.id}`, { method: 'DELETE' })).status, 204);
+        assert.strictEqual((await api(`/gmail/v1/users/me/drafts/${other.id}`, { method: 'DELETE' })).status, 404);
+        assert.strictEqual((await api(`/gmail/v1/users/me/messages/${other.message.id}`)).status, 404);
+
+        // a draft needs a message, and an upload creates one too
+        assert.strictEqual((await api('/gmail/v1/users/me/drafts', { body: {} })).status, 400);
+        const uploaded = await api('/upload/gmail/v1/users/me/drafts?uploadType=media', { raw: Buffer.from(raw('Uploaded'), 'base64url') });
+        assert.strictEqual(uploaded.status, 200, JSON.stringify(uploaded.body));
+
+        // gmail.compose works drafts, gmail.readonly only reads them
+        const compose = await accessToken('openid https://www.googleapis.com/auth/gmail.compose');
+        assert.strictEqual((await api('/gmail/v1/users/me/drafts', { token: compose, body: { message: { raw: raw('Composed') } } })).status, 200);
+        const readonly = await accessToken('openid https://www.googleapis.com/auth/gmail.readonly');
+        assert.strictEqual((await api(`/gmail/v1/users/me/drafts/${uploaded.body.id}`, { token: readonly })).status, 200);
+        assert.strictEqual((await api('/gmail/v1/users/me/drafts', { token: readonly, body: { message: { raw: raw('Refused') } } })).status, 403);
+    });
 });

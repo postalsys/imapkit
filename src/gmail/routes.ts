@@ -64,7 +64,7 @@ function scopeAllows(scopes: string[], key: string, query: URLSearchParams): boo
     if (key === 'POST messages/send' && has('send', 'compose')) {
         return true;
     }
-    if ((key === 'GET drafts' || key === 'POST drafts/send') && has('compose')) {
+    if (/^\S+ drafts(\/|$)/.test(key) && has('compose')) {
         return true;
     }
     if ((key === 'POST messages' || key === 'POST messages/import') && has('insert')) {
@@ -662,13 +662,83 @@ class GmailApi {
 
     // Drafts
 
+    /** The draft id of a draft message: `r` + the message id, or the id the draft kept across an update */
+    draftIdOf(entry: GmailMessage): string {
+        for (const [draftId, messageId] of this.view.state.draftIds || []) {
+            if (messageId === entry.id) {
+                return draftId;
+            }
+        }
+        return 'r' + entry.id;
+    }
+
+    /** The message of a draft id, or a 404 when there is no such draft */
+    requireDraft(draftId: string): GmailMessage {
+        const messageId = this.view.state.draftIds?.get(draftId) ?? (draftId.startsWith('r') ? draftId.slice(1) : '');
+        const entry = messageId ? this.view.message(messageId) : undefined;
+        if (!entry || !this.view.labelIds(entry).includes('DRAFT')) {
+            throw notFound();
+        }
+        return entry;
+    }
+
+    /** The message of a draft request: `{ message: { raw } }` in JSON, or an upload */
+    readDraft(request: Request): string {
+        if (request.upload) {
+            return readMessage(request).raw;
+        }
+        const body = readJson(request);
+        const raw = body.message && typeof body.message.raw === 'string' ? body.message.raw : '';
+        if (!raw) {
+            throw invalid("'message.raw' RFC822 payload message string or uploading message via /upload/* URL required");
+        }
+        return Buffer.from(raw, 'base64url').toString('binary');
+    }
+
+    draftResource(draftId: string, entry: GmailMessage): Record<string, unknown> {
+        return { id: draftId, message: { id: entry.id, threadId: entry.threadId, labelIds: this.view.labelIds(entry) } };
+    }
+
+    createDraft(request: Request): Answer {
+        const entry = this.store(this.readDraft(request), ['DRAFT'], new Date());
+        return { status: 200, body: this.draftResource('r' + entry.id, entry) };
+    }
+
+    getDraft(draftId: string, query: URLSearchParams): Answer {
+        const entry = this.requireDraft(draftId);
+        return {
+            status: 200,
+            body: { id: draftId, message: messageResource(this.view, entry, this.format(query), this.historyId(), list(query, 'metadataHeaders')) }
+        };
+    }
+
+    /** Replaces the message of a draft; the draft keeps its id, the message gets a new one, as on Gmail */
+    updateDraft(draftId: string, request: Request): Answer {
+        const previous = this.requireDraft(draftId);
+        const raw = this.readDraft(request);
+        this.deleteMessage(previous.id);
+        const entry = this.store(raw, ['DRAFT'], new Date());
+        if (!this.view.state.draftIds) {
+            this.view.state.draftIds = new Map();
+        }
+        this.view.state.draftIds.set(draftId, entry.id);
+        return { status: 200, body: this.draftResource(draftId, entry) };
+    }
+
+    deleteDraft(draftId: string): Answer {
+        const entry = this.requireDraft(draftId);
+        this.deleteMessage(entry.id);
+        this.view.state.draftIds?.delete(draftId);
+        return { status: 204 };
+    }
+
     listDrafts(query: URLSearchParams): Answer {
         const drafts = this.listed(query, false).filter(entry => this.view.labelIds(entry).includes('DRAFT'));
         const { page, nextPageToken } = pageOf(drafts, query);
         return {
             status: 200,
             body: {
-                ...(page.length ? { drafts: page.map(({ id, threadId }) => ({ id: 'r' + id, message: { id, threadId } })) } : {}),
+                ...(page.length ? { drafts: page.map(entry => ({ id: this.draftIdOf(entry), message: { id: entry.id, threadId: entry.threadId } })) } : {}),
                 ...(nextPageToken ? { nextPageToken } : {}),
                 resultSizeEstimate: drafts.length
             }
@@ -677,16 +747,14 @@ class GmailApi {
 
     sendDraft(request: Request): Answer {
         const body = readJson(request);
-        const id = typeof body.id === 'string' ? body.id.replace(/^r/, '') : '';
-        const entry = this.view.message(id);
-        if (!entry || !this.view.labelIds(entry).includes('DRAFT')) {
-            throw notFound();
-        }
+        const draftId = typeof body.id === 'string' ? body.id : '';
+        const entry = this.requireDraft(draftId);
         const raw = entry.locations[0].message.raw;
         if (!recipientsOf(raw).length) {
             throw invalid('Recipient address required');
         }
-        this.deleteMessage(id);
+        this.deleteMessage(entry.id);
+        this.view.state.draftIds?.delete(draftId);
         return { status: 200, body: this.send(raw) };
     }
 
@@ -792,6 +860,14 @@ class GmailApi {
                 return this.history(query);
             case 'GET drafts':
                 return this.listDrafts(query);
+            case 'POST drafts':
+                return this.createDraft(request);
+            case 'GET drafts/*':
+                return this.getDraft(id, query);
+            case 'PUT drafts/*':
+                return this.updateDraft(id, request);
+            case 'DELETE drafts/*':
+                return this.deleteDraft(id);
             case 'POST drafts/send':
                 return this.sendDraft(request);
             case 'POST watch':

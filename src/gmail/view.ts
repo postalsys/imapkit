@@ -53,6 +53,11 @@ interface GmailState {
     labelPaths: Map<string, string>;
     counter: bigint;
     labelCounter: number;
+    /**
+     * draft ids whose message an update replaced, to the message holding the draft now: a draft keeps its id across
+     * drafts.update, as on Gmail, while the message gets a new one; a draft never updated is `r` + its message id
+     */
+    draftIds?: Map<string, string>;
     /** the users.watch request in force, for the Pub/Sub notifications */
     watch?: { topicName: string; labelIds: string[]; labelFilterBehavior: string } | undefined;
 }
