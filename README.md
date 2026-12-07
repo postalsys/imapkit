@@ -583,7 +583,7 @@ With `oauth: { microsoft: true }`, the HTTP server of the OAuth provider also an
 - `$filter` takes comparisons (eq, ne, gt, ge, lt, le), `contains()`, `categories/any(c:c eq '...')`, and, or, not and parentheses; an unknown property is a 400. Paging links name `https://graph.microsoft.com`.
 - Sending: `sendMail` takes raw MIME (base64 in a `text/plain` body) or a message resource; `POST messages` creates a draft in Drafts and `messages/{id}/send` sends it; a message posted to a folder is stored there with the read and unsent flags and the delivery time of its MAPI properties (`Integer 0x0E07`, `SystemTime 0x0E06`). A sent message lands in Sent Items, and in the INBOX of every recipient that is a user of the server, without its Bcc header. `Mail.Send` is needed to send.
 - `$batch` takes up to 20 requests and answers each on its own. `Mail.ReadBasic` reads messages without their body, preview, MIME source or attachments.
-- Not built yet: change subscriptions.
+- Change notifications: `POST /v1.0/subscriptions` for `me/messages` or one folder's messages validates the notification URL (and the lifecycle URL) the way Graph does, posting `?validationToken=` and expecting it back within 10 seconds, then posts `created`, `updated` (flags) and `deleted` notifications with the subscription's `clientState` for every change, whatever made it. A subscription expires at most 4230 minutes ahead and is renewed with PATCH; a receiver that fails is not retried (`failures` counts it).
 
 ## Scripted SMTP replies
 

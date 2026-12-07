@@ -22,6 +22,7 @@ import { Stats } from './stats.js';
 import { createJournal } from './journal.js';
 import { attachChangeLog } from './change-log.js';
 import { trackMailboxIds } from './oauth/mailbox-ids.js';
+import { deliverNotifications } from './graph/subscriptions.js';
 import { SmtpScript } from './smtp-script.js';
 import type { Journal, ImapJournalEntry } from './journal.js';
 import type { ChangeLog } from './change-log.js';
@@ -382,6 +383,9 @@ class IMAPServer extends Stream {
         this.changeLog = changeLog ? attachChangeLog(this, changeLog) : null;
         if (google || microsoft) {
             trackMailboxIds(this);
+        }
+        if (microsoft) {
+            deliverNotifications(this);
         }
         try {
             this.smtpScript = new SmtpScript(this.options.smtpScript);

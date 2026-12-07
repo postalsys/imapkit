@@ -2,6 +2,8 @@
 // mail folders and messages, read and changed the way Graph does it, authorized by the provider's access tokens.
 
 import { describe, it } from 'node:test';
+import http from 'node:http';
+import type { AddressInfo } from 'node:net';
 import assert from 'node:assert';
 import { setupOAuth, signIn, pkce, request, redirectParams, token } from './helpers/oauth.js';
 
@@ -370,5 +372,80 @@ describe('Microsoft Graph mail', () => {
         assert.strictEqual(listed.bodyPreview, undefined);
         assert.ok(listed.subject);
         assert.strictEqual((await graph(`/v1.0/me/messages/${listed.id}?$expand=attachments`, { token: basic })).status, 403);
+    });
+
+    it('validates a subscription URL, then posts created, updated and deleted notifications for the folders it covers', async t => {
+        const received: any[] = [];
+        let echo = true;
+        const receiver = http.createServer((req, res) => {
+            const token = new URL(req.url || '/', 'http://x').searchParams.get('validationToken');
+            let body = '';
+            req.on('data', chunk => (body += chunk));
+            req.on('end', () => {
+                if (token) {
+                    res.writeHead(200, { 'Content-Type': 'text/plain' });
+                    return res.end(echo ? token : 'wrong');
+                }
+                received.push(...JSON.parse(body).value);
+                res.writeHead(202);
+                res.end();
+            });
+        });
+        await new Promise<void>(resolve => receiver.listen(0, '127.0.0.1', resolve));
+        t.after(() => receiver.close());
+        const url = `http://127.0.0.1:${(receiver.address() as AddressInfo).port}/notify`;
+        const expires = (minutes: number) => new Date(Date.now() + minutes * 60 * 1000).toISOString();
+        const subscribe = (body: Record<string, unknown>) =>
+            graph('/v1.0/subscriptions', {
+                body: {
+                    changeType: 'created,updated,deleted',
+                    notificationUrl: url,
+                    resource: '/me/messages',
+                    expirationDateTime: expires(60),
+                    clientState: 'secret',
+                    ...body
+                }
+            });
+
+        assert.strictEqual((await subscribe({ expirationDateTime: expires(5000) })).status, 400);
+        assert.strictEqual((await subscribe({ resource: '/me/contacts' })).status, 400);
+        echo = false;
+        assert.strictEqual((await subscribe({})).status, 400, 'the URL did not answer the validation');
+        echo = true;
+        const created = await subscribe({});
+        assert.strictEqual(created.status, 201);
+        assert.strictEqual(created.body.clientState, 'secret');
+        const inboxOnly = await subscribe({ resource: "me/mailFolders('inbox')/messages", changeType: 'created', clientState: 'inbox' });
+        assert.strictEqual(inboxOnly.status, 201);
+
+        const store = ctx.server.getStore('alice@example.com');
+        const settle = () => new Promise(resolve => setTimeout(resolve, 200));
+        ctx.server.withStore(store, () => ctx.server.control.addMessage('INBOX', { raw: message(6) }));
+        ctx.server.withStore(store, () => ctx.server.control.addMessage('Work', { raw: message(7) }));
+        await settle();
+        const createdNotes = received.filter(entry => entry.changeType === 'created');
+        assert.deepStrictEqual(createdNotes.map(entry => entry.clientState).sort(), ['inbox', 'secret', 'secret']);
+        const id = createdNotes.find(entry => entry.clientState === 'inbox').resourceData.id;
+        assert.strictEqual((await graph(`/v1.0/me/messages/${id}`)).body.subject, 'Message 6');
+        assert.ok(createdNotes.every(entry => entry.subscriptionId === (entry.clientState === 'inbox' ? inboxOnly.body.id : created.body.id)));
+
+        received.length = 0;
+        await graph(`/v1.0/me/messages/${id}`, { method: 'PATCH', body: { isRead: true } });
+        await graph(`/v1.0/me/messages/${id}/permanentDelete`, { method: 'POST' });
+        await settle();
+        assert.deepStrictEqual(
+            received.map(entry => entry.changeType),
+            ['updated', 'deleted']
+        );
+
+        const renewed = await graph(`/v1.0/subscriptions/${created.body.id}`, { method: 'PATCH', body: { expirationDateTime: expires(4000) } });
+        assert.strictEqual(renewed.status, 200);
+        assert.strictEqual((await graph('/v1.0/subscriptions')).body.value.length, 2);
+        assert.strictEqual((await graph(`/v1.0/subscriptions/${created.body.id}`, { method: 'DELETE' })).status, 204);
+        assert.strictEqual((await graph(`/v1.0/subscriptions/${inboxOnly.body.id}`, { method: 'DELETE' })).status, 204);
+        received.length = 0;
+        ctx.server.withStore(store, () => ctx.server.control.addMessage('INBOX', { raw: message(8) }));
+        await settle();
+        assert.deepStrictEqual(received, []);
     });
 });

@@ -19,6 +19,8 @@ import { attachmentParts, attachmentResource, graphTime, messageResource, parseA
 import { FilterError, matches, parseFilter } from './filter.js';
 import { decodedBody } from '../gmail/resource.js';
 import { composeMessage } from './compose.js';
+import { SubscriptionError, createSubscription, deleteSubscription, getSubscription, listSubscriptions, updateSubscription } from './subscriptions.js';
+import type { MailStore } from '../mail-store.js';
 import { deliverToLocalRecipients, recipientsOf, withoutBcc } from '../oauth/deliver.js';
 import type { Mailbox, Message } from '../types.js';
 
@@ -669,6 +671,39 @@ function batch(server: IMAPServer, user: string, permissions: Permissions, body:
     return { status: 200, body: { responses } };
 }
 
+/** /subscriptions: change notifications of the user's messages (src/graph/subscriptions.ts) */
+async function subscriptionRoute(store: MailStore, user: string, method: string, id: string | undefined, body: Buffer): Promise<Answer> {
+    const json = (): Record<string, any> => {
+        try {
+            const parsed = body.length ? JSON.parse(body.toString('utf-8')) : {};
+            return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+        } catch {
+            throw badRequest('Unable to read JSON request payload.');
+        }
+    };
+    try {
+        switch (method + (id ? ' one' : ' all')) {
+            case 'POST all':
+                return { status: 201, body: await createSubscription(store, user, json()) };
+            case 'GET all':
+                return { status: 200, body: listSubscriptions(store) };
+            case 'GET one':
+                return { status: 200, body: getSubscription(store, id as string) };
+            case 'PATCH one':
+                return { status: 200, body: updateSubscription(store, id as string, json()) };
+            case 'DELETE one':
+                deleteSubscription(store, id as string);
+                return { status: 204 };
+        }
+    } catch (err) {
+        if (err instanceof SubscriptionError) {
+            throw new GraphError(err.status, err.code, err.message);
+        }
+        throw err;
+    }
+    throw new GraphError(405, 'MethodNotAllowed', 'The method is not allowed for this resource.');
+}
+
 /**
  * Answers a Graph request (its path starts with /v1.0/)
  */
@@ -694,6 +729,12 @@ export async function handleGraph(server: IMAPServer, provider: OAuthProvider, r
 
         const body = await readRaw(req, BODY_LIMIT, () => new GraphError(413, 'RequestEntityTooLarge', 'The request is too large.'));
         const method = (req.method || 'GET').toUpperCase();
+        if (segments[0] === 'subscriptions') {
+            if (!permissions.read) {
+                throw accessDenied();
+            }
+            return await subscriptionRoute(server.getStore(record.user), record.user, method, segments[1], body);
+        }
         return server.withStore(server.getStore(record.user), () => {
             if (segments.length === 1 && segments[0] === '$batch' && method === 'POST') {
                 return batch(server, record.user, permissions, body);
