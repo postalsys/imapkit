@@ -18,6 +18,8 @@ import { GraphView, ROOT_ID } from './view.js';
 import { attachmentParts, attachmentResource, graphTime, messageResource, parseAttachmentId, select } from './resource.js';
 import { FilterError, matches, parseFilter } from './filter.js';
 import { decodedBody } from '../gmail/resource.js';
+import { composeMessage } from './compose.js';
+import { deliverToLocalRecipients, recipientsOf, withoutBcc } from '../oauth/deliver.js';
 import type { Mailbox, Message } from '../types.js';
 
 const GRAPH_ORIGIN = 'https://graph.microsoft.com';
@@ -28,6 +30,18 @@ const PAGE_MAX = 1000;
 
 const READ_SCOPES = ['Mail.Read', 'Mail.ReadWrite', 'Mail.ReadBasic', '.default'];
 const WRITE_SCOPES = ['Mail.ReadWrite', '.default'];
+const SEND_SCOPES = ['Mail.Send', '.default'];
+// $batch takes at most 20 requests (https://learn.microsoft.com/graph/json-batching)
+const BATCH_MAX = 20;
+
+/** What the scopes of a token allow */
+interface Permissions {
+    read: boolean;
+    write: boolean;
+    send: boolean;
+    /** Mail.ReadBasic only: messages without their body, MIME source or attachments */
+    basicOnly: boolean;
+}
 
 /** Scope names without the resource prefix: https://graph.microsoft.com/Mail.Read is Mail.Read */
 const shortScope = (scope: string) => scope.replace(/^https:\/\/[^/]+\//, '');
@@ -52,6 +66,7 @@ export class GraphError extends Error {
 }
 
 const badRequest = (message: string, code = 'BadRequest') => new GraphError(400, code, message);
+const accessDenied = () => new GraphError(403, 'ErrorAccessDenied', 'Access is denied. Check credentials and try again.');
 const itemNotFound = () => new GraphError(404, 'ErrorItemNotFound', 'The specified object was not found in the store.');
 
 interface Answer {
@@ -89,19 +104,25 @@ function readJson(request: Request): Record<string, any> {
 class GraphApi {
     server: IMAPServer;
     user: string;
-    canWrite: boolean;
+    permissions: Permissions;
     view: GraphView;
 
-    constructor(server: IMAPServer, user: string, canWrite: boolean) {
+    constructor(server: IMAPServer, user: string, permissions: Permissions) {
         this.server = server;
         this.user = user;
-        this.canWrite = canWrite;
+        this.permissions = permissions;
         this.view = new GraphView(server.store);
     }
 
     checkWrite(): void {
-        if (!this.canWrite) {
-            throw new GraphError(403, 'ErrorAccessDenied', 'Access is denied. Check credentials and try again.');
+        if (!this.permissions.write) {
+            throw accessDenied();
+        }
+    }
+
+    checkSend(): void {
+        if (!this.permissions.send) {
+            throw accessDenied();
         }
     }
 
@@ -260,6 +281,9 @@ class GraphApi {
         if (!expand) {
             return false;
         }
+        if (this.permissions.basicOnly) {
+            throw accessDenied();
+        }
         if (!/^attachments(\(.*\))?$/.test(expand.trim())) {
             throw badRequest(`Parsing OData Select and Expand failed: Could not find a property named '${expand}' on type 'microsoft.graph.message'.`);
         }
@@ -302,7 +326,7 @@ class GraphApi {
             status: 200,
             body: {
                 ...(request.query.get('$count') === 'true' ? { '@odata.count': entries.length } : {}),
-                value: page.value.map(entry => select(build(entry), fields)),
+                value: page.value.map(entry => select(this.visible(build(entry)), fields)),
                 ...(page['@odata.nextLink'] ? { '@odata.nextLink': page['@odata.nextLink'] } : {})
             }
         };
@@ -311,7 +335,18 @@ class GraphApi {
     getMessage(request: Request, id: string): Answer {
         const { mailbox, message } = this.requireMessage(id);
         const resource = messageResource(this.view, mailbox, message, { bodyType: this.bodyType(request), attachments: this.wantsAttachments(request) });
-        return { status: 200, body: select(resource, this.fields(request)) };
+        return { status: 200, body: select(this.visible(resource), this.fields(request)) };
+    }
+
+    /** What the token may see of a message: Mail.ReadBasic leaves out the body and the preview, as Graph does */
+    visible(resource: Record<string, unknown>): Record<string, unknown> {
+        if (!this.permissions.basicOnly) {
+            return resource;
+        }
+        const { body, bodyPreview, ...rest } = resource;
+        void body;
+        void bodyPreview;
+        return rest;
     }
 
     messageValue(id: string): Answer {
@@ -392,6 +427,82 @@ class GraphApi {
         return { status: 200, body: attachmentResource(messageId, part.node, part.path, true) };
     }
 
+    // Sending and composing
+
+    /** A message as the client sent it: raw MIME (base64 in a text/plain body) or a Graph message resource */
+    readMessage(request: Request, wrapped: boolean): string {
+        if (/^text\/plain\b/i.test(request.contentType)) {
+            const raw = Buffer.from(request.body.toString('ascii').replace(/\s+/g, ''), 'base64').toString('binary');
+            if (!/\r?\n\r?\n/.test(raw)) {
+                throw badRequest('Invalid base64 string for MIME content.', 'ErrorMimeContentInvalidBase64String');
+            }
+            return raw;
+        }
+        const body = readJson(request);
+        const message = wrapped ? body.message : body;
+        if (!message || typeof message !== 'object') {
+            throw badRequest('Empty Payload. JSON content expected.', 'ErrorInvalidRequest');
+        }
+        return composeMessage(message, { from: this.user });
+    }
+
+    /** Sends a message: Sent Items in the account, INBOX for every recipient that is a user of the server */
+    send(raw: string): void {
+        if (!recipientsOf(raw).length) {
+            throw badRequest('At least one recipient is not valid., Recipient is missing.', 'ErrorInvalidRecipients');
+        }
+        const sent = this.view.folder('sentitems');
+        if (!sent) {
+            throw badRequest('The account has no \\Sent mailbox for Sent Items.', 'ErrorFolderNotFound');
+        }
+        this.server.appendMessage(sent, ['\\Seen'], new Date(), raw);
+        if (recipientsOf(raw).some(address => address.toLowerCase() === this.user.toLowerCase())) {
+            this.server.appendMessage('INBOX', [], new Date(), withoutBcc(raw));
+        }
+        deliverToLocalRecipients(this.server, raw, this.user);
+    }
+
+    sendMail(request: Request): Answer {
+        this.checkSend();
+        const raw = this.readMessage(request, true);
+        this.send(raw);
+        return { status: 202 };
+    }
+
+    sendDraft(id: string): Answer {
+        this.checkSend();
+        const { mailbox, message } = this.requireMessage(id);
+        if (!recipientsOf(message.raw).length) {
+            throw badRequest('At least one recipient is not valid., Recipient is missing.', 'ErrorInvalidRecipients');
+        }
+        const raw = message.raw;
+        this.server.control.expungeMessages(mailbox.path, [message.uid]);
+        this.send(raw);
+        return { status: 202 };
+    }
+
+    /**
+     * A message posted to a folder (or to messages, a draft in Drafts). The MAPI flags property (0x0E07) a client sets
+     * tells read (1) and unsent (8, a draft), the delivery time property (0x0E06) the internal date
+     */
+    createMessage(request: Request, folder: Mailbox | null): Answer {
+        this.checkWrite();
+        const target = folder || this.view.folder('drafts');
+        if (!target) {
+            throw badRequest('The account has no \\Drafts mailbox.', 'ErrorFolderNotFound');
+        }
+        const body = readJson(request);
+        const raw = composeMessage(body, { from: this.user });
+        const properties: { id?: string; value?: string }[] = Array.isArray(body.singleValueExtendedProperties) ? body.singleValueExtendedProperties : [];
+        const mapiFlags = properties.find(entry => entry && entry.id === 'Integer 0x0E07');
+        const deliveryTime = properties.find(entry => entry && entry.id === 'SystemTime 0x0E06');
+        const bits = mapiFlags ? Number(mapiFlags.value) || 0 : folder ? 1 : 8;
+        const flags = [...(bits & 1 ? ['\\Seen'] : []), ...(bits & 8 ? ['\\Draft'] : [])];
+        const date = deliveryTime && !isNaN(Date.parse(String(deliveryTime.value))) ? new Date(String(deliveryTime.value)) : new Date();
+        const { message } = this.server.appendMessage(target, flags, date, raw);
+        return { status: 201, body: messageResource(this.view, target, message, {}) };
+    }
+
     profile(): Answer {
         return {
             status: 200,
@@ -409,7 +520,7 @@ class GraphApi {
                 resource,
                 id && (['delta'].includes(id) ? id : '*'),
                 sub,
-                subId && (['$value', 'move', 'copy', 'permanentDelete'].includes(subId) ? subId : '*'),
+                subId && (['$value', 'move', 'copy', 'permanentDelete', 'send'].includes(subId) ? subId : '*'),
                 rest
             ]
                 .filter(Boolean)
@@ -439,6 +550,14 @@ class GraphApi {
                 return this.listMessages(request, this.requireFolder(id));
             case 'GET messages':
                 return this.listMessages(request, null);
+            case 'POST messages':
+                return this.createMessage(request, null);
+            case 'POST mailFolders/*/messages':
+                return this.createMessage(request, this.requireFolder(id));
+            case 'POST sendMail':
+                return this.sendMail(request);
+            case 'POST messages/*/send':
+                return this.sendDraft(id);
             case 'GET messages/*':
                 return this.getMessage(request, id);
             case 'GET messages/*/$value':
@@ -463,67 +582,134 @@ class GraphApi {
 }
 
 /**
+ * Runs one request of the signed-in user: `me/...` or `users/{the user}/...`
+ */
+function dispatch(server: IMAPServer, user: string, permissions: Permissions, request: Omit<Request, 'segments'> & { segments: string[] }): Answer {
+    const segments = request.segments;
+    // me, or users/{the token's user}: another user's mailbox needs delegation the emulator does not grant
+    let rest: string[];
+    if (segments[0] === 'me') {
+        rest = segments.slice(1);
+    } else if (segments[0] === 'users' && segments[1] && segments[1].toLowerCase() === user.toLowerCase()) {
+        rest = segments.slice(2);
+    } else if (segments[0] === 'users' && segments[1]) {
+        throw accessDenied();
+    } else {
+        throw badRequest(`Resource not found for the segment '${segments[0]}'.`);
+    }
+    if (!permissions.read && !(request.method === 'POST' && rest.join('/') === 'sendMail')) {
+        throw accessDenied();
+    }
+    if (permissions.basicOnly && /\/(\$value|attachments)(\/|$)/.test(request.path)) {
+        throw accessDenied();
+    }
+    return new GraphApi(server, user, permissions).route({ ...request, segments: rest });
+}
+
+const answerError = (err: unknown): Answer => {
+    if (err instanceof GraphError) {
+        return { status: err.status, body: err.body() };
+    }
+    const code = (err as { code?: string }).code;
+    if (code === 'NONEXISTENT' || code === 'INVALID' || code === 'ALREADYEXISTS') {
+        return { status: 400, body: badRequest((err as Error).message).body() };
+    }
+    throw err;
+};
+
+const splitPath = (path: string): string[] => {
+    try {
+        return path
+            .replace(/^\/?(v1\.0\/)?/, '')
+            .split('/')
+            .map(decodeURIComponent);
+    } catch {
+        throw badRequest('Invalid escape in the path.');
+    }
+};
+
+/**
+ * $batch: up to 20 requests in one, each answered on its own (https://learn.microsoft.com/graph/json-batching).
+ * The requests run in order; dependsOn is accepted and holds because of that
+ */
+function batch(server: IMAPServer, user: string, permissions: Permissions, body: Buffer): Answer {
+    let parsed: any;
+    try {
+        parsed = JSON.parse(body.toString('utf-8'));
+    } catch {
+        throw badRequest('Unable to read JSON request payload.');
+    }
+    const requests = parsed && Array.isArray(parsed.requests) ? parsed.requests : null;
+    if (!requests || !requests.length || requests.length > BATCH_MAX) {
+        throw badRequest(`Number of batch request steps must be between 1 and ${BATCH_MAX}.`, 'BadRequest');
+    }
+    const responses = requests.map((entry: any) => {
+        const id = String(entry && entry.id);
+        try {
+            if (!entry || typeof entry.url !== 'string' || typeof entry.method !== 'string') {
+                throw badRequest('A batch request has an id, a method and a url.');
+            }
+            const url = new URL(entry.url.replace(/^\/?/, '/'), GRAPH_ORIGIN);
+            const headers = Object.fromEntries(Object.entries(entry.headers || {}).map(([name, value]) => [name.toLowerCase(), String(value)]));
+            const answer = dispatch(server, user, permissions, {
+                method: entry.method.toUpperCase(),
+                segments: splitPath(url.pathname),
+                query: url.searchParams,
+                body: entry.body === undefined ? Buffer.alloc(0) : Buffer.from(typeof entry.body === 'string' ? entry.body : JSON.stringify(entry.body)),
+                contentType: headers['content-type'] || 'application/json',
+                prefer: headers.prefer || '',
+                path: '/v1.0' + url.pathname
+            });
+            return { id, status: answer.status, headers: { 'Content-Type': 'application/json' }, ...(answer.body !== undefined ? { body: answer.body } : {}) };
+        } catch (err) {
+            const answer = answerError(err);
+            return { id, status: answer.status, body: answer.body };
+        }
+    });
+    return { status: 200, body: { responses } };
+}
+
+/**
  * Answers a Graph request (its path starts with /v1.0/)
  */
 export async function handleGraph(server: IMAPServer, provider: OAuthProvider, req: http.IncomingMessage, url: URL): Promise<Answer> {
     try {
-        let segments: string[];
-        try {
-            segments = url.pathname
-                .replace(/^\/v1\.0\//, '')
-                .split('/')
-                .map(decodeURIComponent);
-        } catch {
-            throw badRequest('Invalid escape in the path.');
-        }
+        const segments = splitPath(url.pathname);
         const token = /^Bearer\s+(\S+)$/i.exec(req.headers.authorization || '')?.[1];
         const record = token ? provider.tokens.get(token) : undefined;
         if (!record || provider.tokenProblem(record)) {
             throw new GraphError(401, 'InvalidAuthenticationToken', 'Access token validation failure. Invalid audience.');
         }
         const scopes = record.scope.map(shortScope);
-        if (!scopes.some(scope => READ_SCOPES.includes(scope))) {
-            throw new GraphError(403, 'ErrorAccessDenied', 'Access is denied. Check credentials and try again.');
-        }
-        // me, or users/{the token's user}: another user's mailbox needs delegation the emulator does not grant
-        let rest: string[];
-        if (segments[0] === 'me') {
-            rest = segments.slice(1);
-        } else if (segments[0] === 'users' && segments[1] && segments[1].toLowerCase() === record.user.toLowerCase()) {
-            rest = segments.slice(2);
-        } else if (segments[0] === 'users' && segments[1]) {
-            throw new GraphError(403, 'ErrorAccessDenied', 'Access is denied. Check credentials and try again.');
-        } else {
-            throw badRequest(`Resource not found for the segment '${segments[0]}'.`);
+        const permissions: Permissions = {
+            read: scopes.some(scope => READ_SCOPES.includes(scope)),
+            write: scopes.some(scope => WRITE_SCOPES.includes(scope)),
+            send: scopes.some(scope => SEND_SCOPES.includes(scope)),
+            basicOnly: !scopes.some(scope => READ_SCOPES.includes(scope) && scope !== 'Mail.ReadBasic')
+        };
+        if (!permissions.read && !permissions.send) {
+            throw accessDenied();
         }
         provider.emit('access', { via: 'graph', client: record.clientId, user: record.user, result: 'ok', reason: null });
 
         const body = await readRaw(req, BODY_LIMIT, () => new GraphError(413, 'RequestEntityTooLarge', 'The request is too large.'));
-        const request: Request = {
-            method: (req.method || 'GET').toUpperCase(),
-            segments: rest,
-            query: url.searchParams,
-            body,
-            contentType: req.headers['content-type'] || '',
-            prefer: String(req.headers.prefer || ''),
-            path: url.pathname
-        };
-        const canWrite = scopes.some(scope => WRITE_SCOPES.includes(scope));
-        // Mail.ReadBasic reads messages without their body, MIME source or attachments
-        const basicOnly = !scopes.some(scope => READ_SCOPES.includes(scope) && scope !== 'Mail.ReadBasic');
-        if (basicOnly && /\/(\$value|attachments)(\/|$)/.test(url.pathname)) {
-            throw new GraphError(403, 'ErrorAccessDenied', 'Access is denied. Check credentials and try again.');
-        }
-        return server.withStore(server.getStore(record.user), () => new GraphApi(server, record.user, canWrite).route(request));
+        const method = (req.method || 'GET').toUpperCase();
+        return server.withStore(server.getStore(record.user), () => {
+            if (segments.length === 1 && segments[0] === '$batch' && method === 'POST') {
+                return batch(server, record.user, permissions, body);
+            }
+            return dispatch(server, record.user, permissions, {
+                method,
+                segments,
+                query: url.searchParams,
+                body,
+                contentType: req.headers['content-type'] || '',
+                prefer: String(req.headers.prefer || ''),
+                path: url.pathname
+            });
+        });
     } catch (err) {
         req.resume();
-        if (err instanceof GraphError) {
-            return { status: err.status, body: err.body() };
-        }
-        const code = (err as { code?: string }).code;
-        if (code === 'NONEXISTENT' || code === 'INVALID' || code === 'ALREADYEXISTS') {
-            return { status: 400, body: badRequest((err as Error).message).body() };
-        }
-        throw err;
+        return answerError(err);
     }
 }

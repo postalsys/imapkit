@@ -581,7 +581,9 @@ With `oauth: { microsoft: true }`, the HTTP server of the OAuth provider also an
 - Mailboxes are mail folders. Well-known names resolve to INBOX and the special-use mailboxes (`inbox`, `sentitems` \\Sent, `deleteditems` \\Trash, `drafts`, `junkemail` \\Junk, `archive`). A folder id stays with its mailbox through a rename (whatever renamed it) and is never given to another mailbox. A message id names the folder, the UIDVALIDITY and the UID, so a move gives a message a new id, as on Graph without immutable ids.
 - Routes: the user, mailFolders (list, get, childFolders, delta, create, rename, move, delete), messages of a folder or of every folder (`$filter`, `$search`, `$select`, `$top`, `$skip`, `$orderby` by receivedDateTime, `$count`, `$expand=attachments`, the `Prefer: outlook.body-content-type` header), a message (get, `$value`, update `isRead` / `flag` / `categories`, move, copy, delete to Deleted Items, permanentDelete), attachments (get, `$value`). Categories are the IMAP keywords of a message.
 - `$filter` takes comparisons (eq, ne, gt, ge, lt, le), `contains()`, `categories/any(c:c eq '...')`, and, or, not and parentheses; an unknown property is a 400. Paging links name `https://graph.microsoft.com`.
-- Not built yet: sendMail, drafts, `$batch` and change subscriptions.
+- Sending: `sendMail` takes raw MIME (base64 in a `text/plain` body) or a message resource; `POST messages` creates a draft in Drafts and `messages/{id}/send` sends it; a message posted to a folder is stored there with the read and unsent flags and the delivery time of its MAPI properties (`Integer 0x0E07`, `SystemTime 0x0E06`). A sent message lands in Sent Items, and in the INBOX of every recipient that is a user of the server, without its Bcc header. `Mail.Send` is needed to send.
+- `$batch` takes up to 20 requests and answers each on its own. `Mail.ReadBasic` reads messages without their body, preview, MIME source or attachments.
+- Not built yet: change subscriptions.
 
 ## Scripted SMTP replies
 

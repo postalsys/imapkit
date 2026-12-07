@@ -21,6 +21,7 @@ import { SearchError, compileQuery, parseQuery } from './search.js';
 import { HISTORY_TYPES, historyRecords } from './history.js';
 
 import { GOOGLE_SCOPES } from '../oauth/scopes.js';
+import { deliverToLocalRecipients, recipientsOf } from '../oauth/deliver.js';
 
 export { GOOGLE_SCOPES };
 
@@ -450,59 +451,20 @@ class GmailApi {
     }
 
     /** The addresses of the To, Cc and Bcc headers of a message */
-    recipients(raw: string): string[] {
-        const addresses: string[] = [];
-        const parsed = getMessageData({ raw } as Message).tree.parsedHeader;
-        for (const field of ['to', 'cc', 'bcc']) {
-            for (const address of parsed[field] || []) {
-                for (const entry of address.group || [address]) {
-                    if (entry.address) {
-                        addresses.push(entry.address);
-                    }
-                }
-            }
-        }
-        return addresses;
-    }
-
-    /** The user of an address: its exact name, or the name that matches it ignoring case */
-    localUser(address: string): string | null {
-        if (this.server.getUser(address)) {
-            return address;
-        }
-        const lower = address.toLowerCase();
-        return this.server.getUser(lower) ? lower : null;
-    }
-
     sendMessage(request: Request): Answer {
         const { raw } = readMessage(request);
         return { status: 200, body: this.send(raw) };
     }
 
-    /** Sends a message: SENT in the account, INBOX for every recipient that is a user of the server */
+    /** Sends a message: SENT in the account (and INBOX when sent to itself), INBOX for every other local recipient */
     send(raw: string): Record<string, unknown> {
-        const recipients = this.recipients(raw);
+        const recipients = recipientsOf(raw);
         if (!recipients.length) {
             throw invalid('Recipient address required');
         }
-        const self = this.user.toLowerCase();
-        const own = recipients.some(address => address.toLowerCase() === self);
+        const own = recipients.some(address => address.toLowerCase() === this.user.toLowerCase());
         const entry = this.store(raw, own ? ['SENT', 'INBOX'] : ['SENT'], new Date());
-        // the recipients get the message without its Bcc header, like any delivery
-        const delivered = raw.replace(/^Bcc:[^\r\n]*(\r?\n[ \t][^\r\n]*)*\r?\n/gim, '');
-        const sender = this.server.store;
-        const done = new Set<string>();
-        for (const address of recipients) {
-            const user = this.localUser(address);
-            if (!user || user.toLowerCase() === self || done.has(user)) {
-                continue;
-            }
-            done.add(user);
-            const store = this.server.getStore(user);
-            if (store !== sender) {
-                this.server.withStore(store, () => this.server.appendMessage('INBOX', [], new Date(), delivered));
-            }
-        }
+        deliverToLocalRecipients(this.server, raw, this.user);
         return { id: entry.id, threadId: entry.threadId, labelIds: this.view.labelIds(entry) };
     }
 
@@ -720,7 +682,7 @@ class GmailApi {
             throw notFound();
         }
         const raw = entry.locations[0].message.raw;
-        if (!this.recipients(raw).length) {
+        if (!recipientsOf(raw).length) {
             throw invalid('Recipient address required');
         }
         this.deleteMessage(id);

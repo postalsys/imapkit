@@ -34,7 +34,7 @@ function storage() {
     };
 }
 
-const MAIL = 'https://graph.microsoft.com/Mail.ReadWrite';
+const MAIL = 'https://graph.microsoft.com/Mail.ReadWrite https://graph.microsoft.com/Mail.Send';
 
 describe('Microsoft Graph mail', () => {
     const ctx = setupOAuth(() => ({
@@ -266,5 +266,109 @@ describe('Microsoft Graph mail', () => {
         const basic = await accessToken('openid https://graph.microsoft.com/Mail.ReadBasic');
         const [message] = (await graph('/v1.0/me/mailFolders/inbox/messages?$top=1', { token: basic })).body.value;
         assert.strictEqual((await graph(`/v1.0/me/messages/${message.id}/$value`, { token: basic })).status, 403);
+    });
+
+    it('sends raw MIME and JSON messages: Sent Items for the sender, INBOX for a local recipient, no Bcc', async () => {
+        const raw = 'From: alice@example.com\r\nTo: bob@example.com\r\nBcc: carol@example.com\r\nSubject: Raw send\r\n\r\nHi Bob\r\n';
+        const res = await fetch(ctx.issuer + '/v1.0/me/sendMail', {
+            method: 'POST',
+            headers: { Authorization: 'Bearer ' + (await accessToken()), 'Content-Type': 'text/plain' },
+            body: Buffer.from(raw).toString('base64')
+        });
+        assert.strictEqual(res.status, 202);
+        const sent = (await graph('/v1.0/me/mailFolders/sentitems/messages')).body.value;
+        assert.deepStrictEqual(
+            sent.map((entry: any) => entry.subject),
+            ['Raw send']
+        );
+        const bob = await accessToken(`openid offline_access ${MAIL}`, 'bob@example.com');
+        const [delivered] = (await graph('/v1.0/me/mailFolders/inbox/messages', { token: bob })).body.value;
+        assert.strictEqual(delivered.subject, 'Raw send');
+        assert.deepStrictEqual(delivered.bccRecipients, []);
+
+        const json = await graph('/v1.0/me/sendMail', {
+            body: {
+                message: {
+                    subject: 'JSON send',
+                    body: { contentType: 'html', content: '<p>Hello</p>' },
+                    toRecipients: [{ emailAddress: { name: 'Bob', address: 'bob@example.com' } }],
+                    internetMessageHeaders: [{ name: 'X-Campaign', value: '7' }],
+                    attachments: [
+                        {
+                            '@odata.type': '#microsoft.graph.fileAttachment',
+                            name: 'a.txt',
+                            contentType: 'text/plain',
+                            contentBytes: Buffer.from('file').toString('base64')
+                        }
+                    ]
+                }
+            }
+        });
+        assert.strictEqual(json.status, 202);
+        const received = (
+            await graph('/v1.0/me/mailFolders/inbox/messages?$filter=' + encodeURIComponent("subject eq 'JSON send'") + '&$expand=attachments', { token: bob })
+        ).body.value[0];
+        assert.match(received.body.content, /<p>Hello<\/p>/);
+        assert.deepStrictEqual(received.toRecipients, [{ emailAddress: { name: 'Bob', address: 'bob@example.com' } }]);
+        assert.strictEqual(received.internetMessageHeaders.find((header: any) => header.name === 'X-Campaign').value, '7');
+        assert.deepStrictEqual(
+            received.attachments.map((entry: any) => [entry.name, entry.size]),
+            [['a.txt', 4]]
+        );
+        assert.strictEqual((await graph('/v1.0/me/sendMail', { body: { message: { subject: 'Nobody' } } })).status, 400);
+    });
+
+    it('creates a draft and sends it, and uploads a message with its flags and delivery time', async () => {
+        const draft = await graph('/v1.0/me/messages', { body: { subject: 'Draft one', toRecipients: [{ emailAddress: { address: 'bob@example.com' } }] } });
+        assert.strictEqual(draft.status, 201);
+        assert.strictEqual(draft.body.isDraft, true);
+        assert.strictEqual((await graph(`/v1.0/me/messages/${draft.body.id}/send`, { method: 'POST' })).status, 202);
+        assert.strictEqual((await graph(`/v1.0/me/messages/${draft.body.id}`)).status, 404);
+        assert.ok((await graph('/v1.0/me/mailFolders/sentitems/messages')).body.value.some((entry: any) => entry.subject === 'Draft one'));
+
+        const work = (await graph('/v1.0/me/mailFolders')).body.value.find((folder: any) => folder.displayName === 'Work');
+        const uploaded = await graph(`/v1.0/me/mailFolders/${work.id}/messages`, {
+            body: {
+                subject: 'Imported',
+                body: { contentType: 'text', content: 'Old mail' },
+                singleValueExtendedProperties: [
+                    { id: 'Integer 0x0E07', value: '1' },
+                    { id: 'SystemTime 0x0E06', value: '2020-05-01T12:00:00.000Z' }
+                ]
+            }
+        });
+        assert.strictEqual(uploaded.status, 201);
+        assert.deepStrictEqual([uploaded.body.isRead, uploaded.body.isDraft, uploaded.body.receivedDateTime], [true, false, '2020-05-01T12:00:00Z']);
+    });
+
+    it('answers a $batch of requests one by one, and keeps each scope to its own work', async () => {
+        const [first] = (await graph('/v1.0/me/mailFolders/inbox/messages?$top=1&$select=id')).body.value;
+        const batch = await graph('/v1.0/$batch', {
+            body: {
+                requests: [
+                    { id: '1', method: 'GET', url: `/me/messages/${first.id}?$select=subject` },
+                    { id: '2', method: 'GET', url: '/me/messages/AAMkbm9uZQ' },
+                    { id: '3', method: 'PATCH', url: `/me/messages/${first.id}`, body: { isRead: true }, headers: { 'Content-Type': 'application/json' } }
+                ]
+            }
+        });
+        assert.strictEqual(batch.status, 200);
+        const byId = Object.fromEntries(batch.body.responses.map((entry: any) => [entry.id, entry]));
+        assert.deepStrictEqual([byId['1'].status, byId['1'].body.subject], [200, 'With a file']);
+        assert.strictEqual(byId['2'].status, 404);
+        assert.deepStrictEqual([byId['3'].status, byId['3'].body.isRead], [200, true]);
+        assert.strictEqual((await graph('/v1.0/$batch', { body: { requests: [] } })).status, 400);
+
+        const sendOnly = await accessToken('openid https://graph.microsoft.com/Mail.Send');
+        assert.strictEqual((await graph('/v1.0/me/mailFolders', { token: sendOnly })).status, 403);
+        const message = { message: { subject: 'Only sending', toRecipients: [{ emailAddress: { address: 'bob@example.com' } }] } };
+        assert.strictEqual((await graph('/v1.0/me/sendMail', { token: sendOnly, body: message })).status, 202);
+
+        const basic = await accessToken('openid https://graph.microsoft.com/Mail.ReadBasic');
+        const listed = (await graph('/v1.0/me/mailFolders/inbox/messages', { token: basic })).body.value[0];
+        assert.strictEqual(listed.body, undefined);
+        assert.strictEqual(listed.bodyPreview, undefined);
+        assert.ok(listed.subject);
+        assert.strictEqual((await graph(`/v1.0/me/messages/${listed.id}?$expand=attachments`, { token: basic })).status, 403);
     });
 });
