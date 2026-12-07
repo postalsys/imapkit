@@ -13,7 +13,7 @@ Nothing is ever written to disk. The mailbox tree comes from a JSON object, so e
 
 To see it before installing anything, [try it live](/live): ImapKit runs in your browser tab, and you type IMAP commands and read what it answers.
 
-To test an email client or an app by hand, [ImapKit Desktop](apps/desktop-windows.md) runs ImapKit with an SMTP server in a Windows app that shows the protocol log of every session and the mail in the mailboxes.
+To test an email client or an app by hand, [ImapKit Desktop](apps/desktop.md) runs ImapKit with an SMTP server in an app for Windows, the Mac and Linux that shows the protocol log of every session and the mail in the mailboxes.
 
 ## Who it is for
 
