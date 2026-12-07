@@ -14,67 +14,73 @@ imapkit -p 1143 --rest-port=8143 --plugin=IDLE,ACL,QUOTA,METADATA,SPECIAL-USE,CO
 
 and show real responses. `{path}` is a mailbox [storage name, URL encoded](./overview.md#mailbox-names-in-urls) with `/` as `%2F`. Bodies are JSON and need `Content-Type: application/json`. Errors are described in the [overview](./overview.md#errors), and each endpoint answers with the errors of the [control API](../control-api/overview.md) method it calls.
 
-| Method   | Path                                    | Control API                                   | Success  |
-| -------- | --------------------------------------- | --------------------------------------------- | -------- |
-| `GET`    | `/v1/snapshot`                          | `snapshot()`                                  | 200      |
-| `POST`   | `/v1/reset`                             | `reset()`                                     | 200      |
-| `POST`   | `/v1/shutdown`                          | `shutdown()`                                  | 202      |
-| `GET`    | `/v1/sessions`                          | `sessions()`                                  | 200      |
-| `DELETE` | `/v1/sessions/{session}`                | `disconnect()`                                | 200      |
-| `POST`   | `/v1/sessions/{session}/inject`         | `inject()`                                    | 200      |
-| `GET`    | `/v1/events`                            | [event stream](./event-stream.md)             | 200      |
-| `GET`    | `/v1/stats`                             | `stats()`                                     | 200      |
-| `GET`    | `/v1/accounts`                          | `listAccounts()`                              | 200      |
-| `GET`    | `/v1/accounts/{user}/stats`             | `accountStats()`                              | 200      |
-| any      | `/v1/accounts/{user}/...`               | the route below, on the account of `{user}`   | as below |
-| `GET`    | `/v1/users`                             | `listUsers()`                                 | 200      |
-| `POST`   | `/v1/users`                             | `addUser()`                                   | 201      |
-| `PUT`    | `/v1/users/{name}`                      | `updateUser()`                                | 200      |
-| `DELETE` | `/v1/users/{name}`                      | `deleteUser()`                                | 200      |
-| `GET`    | `/v1/mailboxes`                         | `listMailboxes()`                             | 200      |
-| `POST`   | `/v1/mailboxes`                         | `createMailbox()`                             | 201      |
-| `GET`    | `/v1/mailboxes/{path}`                  | `getMailbox()`                                | 200      |
-| `DELETE` | `/v1/mailboxes/{path}`                  | `deleteMailbox()`                             | 200      |
-| `POST`   | `/v1/mailboxes/{path}/rename`           | `renameMailbox()`                             | 200      |
-| `PUT`    | `/v1/mailboxes/{path}/subscription`     | `subscribe()`                                 | 200      |
-| `DELETE` | `/v1/mailboxes/{path}/subscription`     | `unsubscribe()`                               | 200      |
-| `POST`   | `/v1/mailboxes/{path}/uidvalidity`      | `resetUidValidity()`                          | 200      |
-| `GET`    | `/v1/mailboxes/{path}/messages`         | `listMessages()`                              | 200      |
-| `POST`   | `/v1/mailboxes/{path}/messages`         | `addMessage()`                                | 201      |
-| `POST`   | `/v1/mailboxes/{path}/messages/flags`   | `setFlags()`                                  | 200      |
-| `POST`   | `/v1/mailboxes/{path}/messages/expunge` | `expungeMessages()`                           | 200      |
-| `POST`   | `/v1/mailboxes/{path}/messages/copy`    | `copyMessages()`                              | 200      |
-| `POST`   | `/v1/mailboxes/{path}/messages/move`    | `moveMessages()`                              | 200      |
-| `GET`    | `/v1/mailboxes/{path}/messages/{uid}`   | `getMessage()`                                | 200      |
-| `DELETE` | `/v1/mailboxes/{path}/messages/{uid}`   | `expungeMessages()`                           | 200      |
-| `GET`    | `/v1/script/rules`                      | `server.script.rules`                         | 200      |
-| `POST`   | `/v1/script/rules`                      | `server.script.add()`                         | 201      |
-| `DELETE` | `/v1/script/rules`                      | `server.script.clear()`                       | 200      |
-| `DELETE` | `/v1/script/rules/{id}`                 | `handle.remove()`                             | 200      |
-| `GET`    | `/v1/mailboxes/{path}/acl`              | `getAcl()` (ACL)                              | 200      |
-| `PUT`    | `/v1/mailboxes/{path}/acl/{identifier}` | `setAcl()` (ACL)                              | 200      |
-| `DELETE` | `/v1/mailboxes/{path}/acl/{identifier}` | `deleteAcl()` (ACL)                           | 200      |
-| `GET`    | `/v1/quota`                             | `getQuota()` (QUOTA)                          | 200      |
-| `PUT`    | `/v1/quota`                             | `setQuota()` (QUOTA)                          | 200      |
-| `GET`    | `/v1/metadata`                          | `getMetadata('')` (METADATA, METADATA-SERVER) | 200      |
-| `PUT`    | `/v1/metadata`                          | `setMetadata('')` (METADATA, METADATA-SERVER) | 200      |
-| `GET`    | `/v1/mailboxes/{path}/metadata`         | `getMetadata()` (METADATA)                    | 200      |
-| `PUT`    | `/v1/mailboxes/{path}/metadata`         | `setMetadata()` (METADATA)                    | 200      |
-| `PUT`    | `/v1/mailboxes/{path}/special-use`      | `setSpecialUse()` (SPECIAL-USE)               | 200      |
-| `GET`    | `/v1/oauth`                             | `getOAuthInfo()` (oauth)                      | 200      |
-| `GET`    | `/v1/oauth/clients`                     | `listOAuthClients()` (oauth)                  | 200      |
-| `PUT`    | `/v1/oauth/clients/{id}`                | `setOAuthClient()` (oauth)                    | 200      |
-| `DELETE` | `/v1/oauth/clients/{id}`                | `deleteOAuthClient()` (oauth)                 | 200      |
-| `PUT`    | `/v1/oauth/consent`                     | `setOAuthConsent()` (oauth)                   | 200      |
-| `GET`    | `/v1/oauth/decisions`                   | `listOAuthDecisions()` (oauth)                | 200      |
-| `POST`   | `/v1/oauth/decisions`                   | `queueOAuthDecision()` (oauth)                | 201      |
-| `DELETE` | `/v1/oauth/decisions`                   | `clearOAuthDecisions()` (oauth)               | 200      |
-| `POST`   | `/v1/oauth/token-faults`                | `queueOAuthTokenFault()` (oauth)              | 201      |
-| `DELETE` | `/v1/oauth/token-faults`                | `clearOAuthTokenFaults()` (oauth)             | 200      |
-| `GET`    | `/v1/oauth/tokens`                      | `listOAuthTokens()` (oauth)                   | 200      |
-| `POST`   | `/v1/oauth/tokens/expire`               | `expireOAuthTokens()` (oauth)                 | 200      |
-| `POST`   | `/v1/oauth/tokens/revoke`               | `revokeOAuthTokens()` (oauth)                 | 200      |
-| `GET`    | `/v1/openapi.json`                      | the OpenAPI document                          | 200      |
+| Method   | Path                                    | Control API                                                          | Success  |
+| -------- | --------------------------------------- | -------------------------------------------------------------------- | -------- |
+| `GET`    | `/v1/snapshot`                          | `snapshot()`                                                         | 200      |
+| `POST`   | `/v1/reset`                             | `reset()`                                                            | 200      |
+| `POST`   | `/v1/shutdown`                          | `shutdown()`                                                         | 202      |
+| `GET`    | `/v1/sessions`                          | `sessions()`                                                         | 200      |
+| `DELETE` | `/v1/sessions/{session}`                | `disconnect()`                                                       | 200      |
+| `POST`   | `/v1/sessions/{session}/inject`         | `inject()`                                                           | 200      |
+| `GET`    | `/v1/events`                            | [event stream](./event-stream.md)                                    | 200      |
+| `GET`    | `/v1/stats`                             | `stats()`                                                            | 200      |
+| `GET`    | `/v1/journal`                           | `journal()`, see [request journal](../guides/request-journal.md)     | 200      |
+| `DELETE` | `/v1/journal`                           | `clearJournal()`                                                     | 200      |
+| `GET`    | `/v1/smtp/rules`                        | scripted SMTP replies, see [SMTP replies](../guides/smtp-replies.md) | 200      |
+| `POST`   | `/v1/smtp/rules`                        | `smtpScript.add()`                                                   | 201      |
+| `DELETE` | `/v1/smtp/rules`                        | `smtpScript.clear()`                                                 | 200      |
+| `DELETE` | `/v1/smtp/rules/{id}`                   | removes one rule                                                     | 200      |
+| `GET`    | `/v1/accounts`                          | `listAccounts()`                                                     | 200      |
+| `GET`    | `/v1/accounts/{user}/stats`             | `accountStats()`                                                     | 200      |
+| any      | `/v1/accounts/{user}/...`               | the route below, on the account of `{user}`                          | as below |
+| `GET`    | `/v1/users`                             | `listUsers()`                                                        | 200      |
+| `POST`   | `/v1/users`                             | `addUser()`                                                          | 201      |
+| `PUT`    | `/v1/users/{name}`                      | `updateUser()`                                                       | 200      |
+| `DELETE` | `/v1/users/{name}`                      | `deleteUser()`                                                       | 200      |
+| `GET`    | `/v1/mailboxes`                         | `listMailboxes()`                                                    | 200      |
+| `POST`   | `/v1/mailboxes`                         | `createMailbox()`                                                    | 201      |
+| `GET`    | `/v1/mailboxes/{path}`                  | `getMailbox()`                                                       | 200      |
+| `DELETE` | `/v1/mailboxes/{path}`                  | `deleteMailbox()`                                                    | 200      |
+| `POST`   | `/v1/mailboxes/{path}/rename`           | `renameMailbox()`                                                    | 200      |
+| `PUT`    | `/v1/mailboxes/{path}/subscription`     | `subscribe()`                                                        | 200      |
+| `DELETE` | `/v1/mailboxes/{path}/subscription`     | `unsubscribe()`                                                      | 200      |
+| `POST`   | `/v1/mailboxes/{path}/uidvalidity`      | `resetUidValidity()`                                                 | 200      |
+| `GET`    | `/v1/mailboxes/{path}/messages`         | `listMessages()`                                                     | 200      |
+| `POST`   | `/v1/mailboxes/{path}/messages`         | `addMessage()`                                                       | 201      |
+| `POST`   | `/v1/mailboxes/{path}/messages/flags`   | `setFlags()`                                                         | 200      |
+| `POST`   | `/v1/mailboxes/{path}/messages/expunge` | `expungeMessages()`                                                  | 200      |
+| `POST`   | `/v1/mailboxes/{path}/messages/copy`    | `copyMessages()`                                                     | 200      |
+| `POST`   | `/v1/mailboxes/{path}/messages/move`    | `moveMessages()`                                                     | 200      |
+| `GET`    | `/v1/mailboxes/{path}/messages/{uid}`   | `getMessage()`                                                       | 200      |
+| `DELETE` | `/v1/mailboxes/{path}/messages/{uid}`   | `expungeMessages()`                                                  | 200      |
+| `GET`    | `/v1/script/rules`                      | `server.script.rules`                                                | 200      |
+| `POST`   | `/v1/script/rules`                      | `server.script.add()`                                                | 201      |
+| `DELETE` | `/v1/script/rules`                      | `server.script.clear()`                                              | 200      |
+| `DELETE` | `/v1/script/rules/{id}`                 | `handle.remove()`                                                    | 200      |
+| `GET`    | `/v1/mailboxes/{path}/acl`              | `getAcl()` (ACL)                                                     | 200      |
+| `PUT`    | `/v1/mailboxes/{path}/acl/{identifier}` | `setAcl()` (ACL)                                                     | 200      |
+| `DELETE` | `/v1/mailboxes/{path}/acl/{identifier}` | `deleteAcl()` (ACL)                                                  | 200      |
+| `GET`    | `/v1/quota`                             | `getQuota()` (QUOTA)                                                 | 200      |
+| `PUT`    | `/v1/quota`                             | `setQuota()` (QUOTA)                                                 | 200      |
+| `GET`    | `/v1/metadata`                          | `getMetadata('')` (METADATA, METADATA-SERVER)                        | 200      |
+| `PUT`    | `/v1/metadata`                          | `setMetadata('')` (METADATA, METADATA-SERVER)                        | 200      |
+| `GET`    | `/v1/mailboxes/{path}/metadata`         | `getMetadata()` (METADATA)                                           | 200      |
+| `PUT`    | `/v1/mailboxes/{path}/metadata`         | `setMetadata()` (METADATA)                                           | 200      |
+| `PUT`    | `/v1/mailboxes/{path}/special-use`      | `setSpecialUse()` (SPECIAL-USE)                                      | 200      |
+| `GET`    | `/v1/oauth`                             | `getOAuthInfo()` (oauth)                                             | 200      |
+| `GET`    | `/v1/oauth/clients`                     | `listOAuthClients()` (oauth)                                         | 200      |
+| `PUT`    | `/v1/oauth/clients/{id}`                | `setOAuthClient()` (oauth)                                           | 200      |
+| `DELETE` | `/v1/oauth/clients/{id}`                | `deleteOAuthClient()` (oauth)                                        | 200      |
+| `PUT`    | `/v1/oauth/consent`                     | `setOAuthConsent()` (oauth)                                          | 200      |
+| `GET`    | `/v1/oauth/decisions`                   | `listOAuthDecisions()` (oauth)                                       | 200      |
+| `POST`   | `/v1/oauth/decisions`                   | `queueOAuthDecision()` (oauth)                                       | 201      |
+| `DELETE` | `/v1/oauth/decisions`                   | `clearOAuthDecisions()` (oauth)                                      | 200      |
+| `POST`   | `/v1/oauth/token-faults`                | `queueOAuthTokenFault()` (oauth)                                     | 201      |
+| `DELETE` | `/v1/oauth/token-faults`                | `clearOAuthTokenFaults()` (oauth)                                    | 200      |
+| `GET`    | `/v1/oauth/tokens`                      | `listOAuthTokens()` (oauth)                                          | 200      |
+| `POST`   | `/v1/oauth/tokens/expire`               | `expireOAuthTokens()` (oauth)                                        | 200      |
+| `POST`   | `/v1/oauth/tokens/revoke`               | `revokeOAuthTokens()` (oauth)                                        | 200      |
+| `GET`    | `/v1/openapi.json`                      | the OpenAPI document                                                 | 200      |
 
 The plugin routes exist only while their plugin is loaded, and the OAuth routes only with the `oauth` option, without them they answer `404 NOTFOUND`.
 

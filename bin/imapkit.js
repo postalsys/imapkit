@@ -26,6 +26,7 @@ const { values: argv, positionals } = parseArgs({
         storage: { type: 'string' },
         maildir: { type: 'string' },
         script: { type: 'string' },
+        'smtp-script': { type: 'string' },
         plugin: { type: 'string', multiple: true },
         smtpPort: { type: 'string' },
         'smtp-port': { type: 'string' },
@@ -44,6 +45,8 @@ const { values: argv, positionals } = parseArgs({
         'user-pattern': { type: 'string' },
         'users-file': { type: 'string' },
         'max-connections': { type: 'string' },
+        journal: { type: 'boolean' },
+        'journal-max': { type: 'string' },
         uidvalidity: { type: 'string' },
         'debug-user': { type: 'string', multiple: true },
         // a flag that also takes a version: --corpus, --corpus=latest, --corpus=v1.0.2
@@ -81,6 +84,7 @@ const configLocation = argv.config || process.env.IMAPKIT_CONFIG;
 const storageLocation = argv.storage || process.env.IMAPKIT_STORAGE;
 const maildirLocation = argv.maildir || process.env.IMAPKIT_MAILDIR;
 const scriptLocation = argv.script || process.env.IMAPKIT_SCRIPT;
+const smtpScriptLocation = argv['smtp-script'] || process.env.IMAPKIT_SMTP_SCRIPT;
 const smtpPort = argv.smtpPort || argv['smtp-port'] || process.env.IMAPKIT_SMTPPORT;
 const tlsPort = argv['tls-port'] || process.env.IMAPKIT_TLS_PORT;
 const restPort = argv['rest-port'] || process.env.IMAPKIT_REST_PORT;
@@ -97,6 +101,9 @@ const userCount = argv.users || process.env.IMAPKIT_USERS;
 const userPattern = argv['user-pattern'] || process.env.IMAPKIT_USER_PATTERN;
 const usersFile = argv['users-file'] || process.env.IMAPKIT_USERS_FILE;
 const maxConnections = argv['max-connections'] || process.env.IMAPKIT_MAX_CONNECTIONS;
+const journalMax = argv['journal-max'] || process.env.IMAPKIT_JOURNAL_MAX;
+// --journal-max implies --journal
+const journal = isTrue(argv.journal || process.env.IMAPKIT_JOURNAL) || journalMax !== undefined;
 const uidvalidity = argv.uidvalidity || process.env.IMAPKIT_UIDVALIDITY;
 const debugUsers = listOption(argv['debug-user'] || process.env.IMAPKIT_DEBUG_USER);
 const pluginsList = listOption(argv.plugin || process.env.IMAPKIT_PLUGINS).map(plugin => plugin.toUpperCase());
@@ -130,6 +137,10 @@ if (storageLocation) {
 
 if (scriptLocation) {
     config.script = JSON.parse(fs.readFileSync(scriptLocation, 'utf-8'));
+}
+
+if (smtpScriptLocation) {
+    config.smtpScript = JSON.parse(fs.readFileSync(smtpScriptLocation, 'utf-8'));
 }
 
 if (pluginsList.length) {
@@ -181,6 +192,9 @@ if (argv.help) {
     }
     if (maxConnections !== undefined) {
         config.maxConnections = Number(maxConnections);
+    }
+    if (journal) {
+        config.journal = journalMax !== undefined ? { max: Number(journalMax) } : true;
     }
     if (debugUsers.length) {
         // --debug-user turns on --debug for the sessions of matching users

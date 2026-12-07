@@ -40,5 +40,7 @@ export function smtpSession(port: number, commands: string[]): Promise<string> {
         };
         socket.on('data', onData);
         socket.on('error', reject);
+        // a server that closes the connection (a 421 reply) ends the session early
+        socket.on('close', () => resolve(transcript));
     });
 }

@@ -472,7 +472,7 @@ Mailboxes are addressed by their storage name (modified UTF-7, the name a client
 | `listUsers()`, `addUser(name, { password, xoauth2, store })`, `updateUser(name, {...})`, `deleteUser(name)` | `xoauth2` is `{ accessToken }` (access tokens do not expire). Deleting a user disconnects its sessions, `{ disconnect: false }` keeps them. No credentials in `listUsers()`                                                                                                                                                                                                                                                                                                             |
 | `disconnect(session or { user }, { text, reset })`                                                          | Disconnects sessions with an untagged `BYE`, or resets the TCP connection                                                                                                                                                                                                                                                                                                                                                                                                               |
 | `inject(session, data)`                                                                                     | Writes bytes to a session as they are, e.g. `* OK [ALERT] ...` between commands                                                                                                                                                                                                                                                                                                                                                                                                         |
-| `reset()`                                                                                                   | Restores the mailboxes and users of the server options and disconnects every session with `BYE`, so a long running server can be reused between tests. Script rules stay, with their `hits` counts                                                                                                                                                                                                                                                                                      |
+| `reset()`                                                                                                   | Restores the mailboxes and users of the server options and disconnects every session with `BYE`, so a long running server can be reused between tests. It clears the request journal; script rules and scripted SMTP replies stay, with their `hits` counts                                                                                                                                                                                                                             |
 | `shutdown({ graceful })`                                                                                    | Stops accepting connections and resolves once the last client is gone, `graceful: false` closes the sessions                                                                                                                                                                                                                                                                                                                                                                            |
 
 Plugins add operations for their own data, they exist only when the plugin is loaded:
@@ -507,6 +507,54 @@ const idling = new Promise(resolve => server.on('session', event => event.type =
 await idling;
 server.control.addMessage('INBOX', { raw: message }); // the idling client gets * n EXISTS right away
 ```
+
+## Request journal
+
+With the `journal` option (`imapkit({ journal: true })`, `--journal`), the server records what clients asked of it, in order: every IMAP command with its parsed arguments and the status of its tagged response, and every message the SMTP listener accepted with its envelope. A test reads it to check what a client sent (how a search became SEARCH keys, which flags a STORE set, the message a client composed) rather than only what the mailboxes hold afterwards.
+
+```javascript
+const server = imapkit({ journal: true, smtp: { port: 0 } });
+// ... run the client ...
+server.control.journal({ type: 'imap', user: 'testuser' });
+// [{ seq: 1, type: 'imap', at, session: 1, user: null, tag: 'A1', command: 'LOGIN', args: [{ type: 'ATOM', value: 'testuser' }, '[redacted]'], status: 'OK' }, ...]
+server.control.journal({ type: 'smtp' });
+// [{ seq: 9, type: 'smtp', at, user, mailFrom: 'ann@example.com', rcptTo: ['bob@example.com'], size: 120, message: '<base64>' }]
+```
+
+- `journal({ type, user, since })` filters by `imap` or `smtp`, by the user the session was logged in as (`null` before login), and by sequence number (`since`: only entries after one already read). `clearJournal()` forgets the entries, `control.reset()` does too, and sequence numbers are never reused.
+- Over REST: `GET /v1/journal?type=imap&user=alice&since=12` and `DELETE /v1/journal`.
+- The password of LOGIN and the responses of AUTHENTICATE are recorded as `"[redacted]"`. Strings longer than 4096 characters (an APPEND literal) are cut, with a note of their length, and an SMTP message is kept up to 1 MiB (`journal: { maxMessage }`), with `truncated` set when it was longer.
+- What is journaled: every IMAP command the parser accepted (a line answered `BAD` for its syntax is not), and every SMTP transaction that reached DATA, with the recipients a [scripted reply](#scripted-smtp-replies) refused in `rejected`. A command a [script rule](#scripted-faults) answers on its own is not journaled; one it passes on is, when it runs.
+- The newest 10,000 entries are kept (`journal: { max }`, `--journal-max`).
+
+## Scripted SMTP replies
+
+The SMTP listener accepts every message unless a rule says otherwise. Rules (the `smtpScript` option, `--smtp-script=<file>`, `server.smtpScript.add()` or `POST /v1/smtp/rules`) make it refuse a connection, a login, a sender, a recipient or a message with a chosen reply code, to test how a client handles greylisting, rejections and a server that hangs up:
+
+```javascript
+const server = imapkit({
+    smtp: { port: 0 },
+    smtpScript: [
+        // the first two attempts for this recipient are greylisted, then it is accepted
+        { stage: 'rcpt', match: 'greylisted@', code: 451, message: 'Greylisted, try again', times: 2 },
+        // every message of bob is refused after DATA, and not delivered
+        { stage: 'data', user: 'bob', code: 554 },
+        // the next connection is closed right away
+        { stage: 'connect', code: 421, times: 1 }
+    ]
+});
+```
+
+| Field     | Meaning                                                                                                  |
+| --------- | -------------------------------------------------------------------------------------------------------- |
+| `stage`   | `connect`, `auth`, `mail` (MAIL FROM), `rcpt` (each RCPT TO) or `data` (after the message)               |
+| `match`   | for `mail` and `rcpt`: a part of the address, letter case ignored. Every address without it              |
+| `user`    | the user the client logged in as: a name, a pattern with `*` and `?`, or a list. Every client without it |
+| `code`    | the reply code, 400 to 599. `421` also closes the connection                                             |
+| `message` | the reply text, a default per code class without it                                                      |
+| `times`   | how many times the rule applies, every time without it                                                   |
+
+The first rule that matches answers. `GET /v1/smtp/rules` lists the rules with their `hits` (a rule with `times` stays listed once used up), `DELETE /v1/smtp/rules/{id}` and `DELETE /v1/smtp/rules` remove them. `control.reset()` keeps them. With the [request journal](#request-journal), every message received is recorded with its `reply`: `250`, or the code of the rule that refused it.
 
 ## REST API
 

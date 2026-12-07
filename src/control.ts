@@ -7,6 +7,7 @@
  * NONEXISTENT, ALREADYEXISTS, INVALID, or the response code of a failed mailbox operation (CANNOT, HASCHILDREN ...)
  */
 
+import type { JournalEntry, JournalQuery } from './journal.js';
 import validateMailboxName from './mailbox-name.js';
 import {
     ImapKitError,
@@ -447,6 +448,40 @@ class Control {
      */
     sessions(): SessionInfo[] {
         return [...this.server.connections].map(connection => connection.describe()).sort((a, b) => a.session - b.session);
+    }
+
+    // Request journal
+
+    /**
+     * The entries of the request journal (README "Request journal"), oldest first
+     *
+     * @param {Object} [query] `{ type: 'imap'|'smtp', user, since }`, `since` a sequence number already read
+     * @return {Array} entries
+     * @throws {ImapKitError} INVALID without the `journal` option
+     */
+    journal(query: JournalQuery = {}): JournalEntry[] {
+        if (!this.server.journal) {
+            throw new ImapKitError('The request journal is off, start the server with the journal option', 'INVALID');
+        }
+        if (query.type !== undefined && query.type !== 'imap' && query.type !== 'smtp') {
+            throw new ImapKitError('type must be "imap" or "smtp"', 'INVALID');
+        }
+        if (query.since !== undefined && (!Number.isInteger(query.since) || query.since < 0)) {
+            throw new ImapKitError('since must be a sequence number', 'INVALID');
+        }
+        return this.server.journal.list(query);
+    }
+
+    /**
+     * Forgets the entries of the request journal; their sequence numbers are not reused
+     *
+     * @throws {ImapKitError} INVALID without the `journal` option
+     */
+    clearJournal(): void {
+        if (!this.server.journal) {
+            throw new ImapKitError('The request journal is off, start the server with the journal option', 'INVALID');
+        }
+        this.server.journal.clear();
     }
 
     // Messages
@@ -924,6 +959,7 @@ class Control {
             this.server.loadUsers();
             this.server.loadStorage();
             this.server.stats = new Stats();
+            this.server.journal?.clear();
             this.server.emit('reset');
         });
     }

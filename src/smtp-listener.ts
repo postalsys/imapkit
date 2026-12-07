@@ -2,6 +2,13 @@ import type { AddressInfo } from 'node:net';
 import { SMTPServer } from 'smtp-server';
 import type { IMAPServer } from './types.js';
 import type { OAuthProvider } from './oauth/provider.js';
+import type { SmtpReply } from './smtp-script.js';
+
+// The recipients a scripted reply refused in the transaction of a session, for its journal entry
+const rejectedRecipients = new WeakMap<object, { address: string; code: number }[]>();
+
+// A scripted reply as the error smtp-server sends; 421 also closes the connection
+const replyError = (reply: SmtpReply) => Object.assign(new Error(reply.message), { responseCode: reply.code });
 
 /**
  * Starts an SMTP server that appends every received message to the INBOX
@@ -29,7 +36,15 @@ export function startSMTPServer(smtpPort: number, imapServer: IMAPServer, callba
         // with the OAuth provider, clients can also log in with its access tokens
         authMethods: imapServer.oauth ? ['PLAIN', 'LOGIN', 'XOAUTH2'] : ['PLAIN', 'LOGIN'],
         logger: false,
+        onConnect(session, done) {
+            const reply = imapServer.smtpScript.check('connect');
+            done(reply ? replyError(reply) : undefined);
+        },
         onAuth(auth, session, done) {
+            const scripted = imapServer.smtpScript.check('auth', { user: auth.username });
+            if (scripted) {
+                return done(replyError(scripted));
+            }
             // XOAUTH2 is only offered with the OAuth provider
             if (auth.method !== 'XOAUTH2') {
                 if (imapServer.soleOwner() === false) {
@@ -53,7 +68,18 @@ export function startSMTPServer(smtpPort: number, imapServer: IMAPServer, callba
             if (!session.user && imapServer.soleOwner() === false) {
                 return done(Object.assign(new Error('Authentication required, log in with the IMAP user name and password'), { responseCode: 530 }));
             }
-            done();
+            const reply = imapServer.smtpScript.check('mail', { address: address.address, user: sessionUser(session) });
+            done(reply ? replyError(reply) : undefined);
+        },
+        onRcptTo(address, session, done) {
+            const reply = imapServer.smtpScript.check('rcpt', { address: address.address, user: sessionUser(session) });
+            if (reply) {
+                // kept for the journal entry of the message
+                const refused = rejectedRecipients.get(session) || [];
+                refused.push({ address: address.address, code: reply.code });
+                rejectedRecipients.set(session, refused);
+            }
+            done(reply ? replyError(reply) : undefined);
         },
         onData(stream, session, done) {
             const chunks: Buffer[] = [];
@@ -67,7 +93,22 @@ export function startSMTPServer(smtpPort: number, imapServer: IMAPServer, callba
                     return done(new Error('No account for this message'));
                 }
                 // smtp-server has already removed the dot-stuffing (RFC 5321 section 4.5.2)
-                imapServer.withStore(store, () => imapServer.appendMessage('INBOX', [], false, Buffer.concat(chunks).toString('binary')));
+                const message = Buffer.concat(chunks);
+                const reply = imapServer.smtpScript.check('data', { user: user || null });
+                imapServer.journal?.recordSmtp({
+                    user: user || null,
+                    mailFrom: session.envelope.mailFrom ? session.envelope.mailFrom.address : null,
+                    rcptTo: session.envelope.rcptTo.map(recipient => recipient.address),
+                    message,
+                    reply: reply ? reply.code : 250,
+                    rejected: rejectedRecipients.get(session)
+                });
+                rejectedRecipients.delete(session);
+                if (reply) {
+                    // refused messages are not delivered
+                    return done(replyError(reply));
+                }
+                imapServer.withStore(store, () => imapServer.appendMessage('INBOX', [], false, message.toString('binary')));
                 done();
             });
         }
@@ -87,4 +128,9 @@ export function startSMTPServer(smtpPort: number, imapServer: IMAPServer, callba
     }
 
     return server;
+}
+
+// The user an SMTP client logged in as, null without AUTH
+function sessionUser(session: { user?: unknown }): string | null {
+    return typeof session.user === 'string' ? session.user : null;
 }

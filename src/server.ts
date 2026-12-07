@@ -19,6 +19,9 @@ import { REMOVED_SESSION_TIMEOUT, storeError, expungeMessages, notifyFlagChanges
 import { Control, checkUserOAuth } from './control.js';
 import { MailStore, storeSettingError } from './mail-store.js';
 import { Stats } from './stats.js';
+import { createJournal } from './journal.js';
+import { SmtpScript } from './smtp-script.js';
+import type { Journal, ImapJournalEntry } from './journal.js';
 import { expandUserTemplate, uidvalidityOffset, userPattern } from './users.js';
 import { resolveQuirks } from './quirks.js';
 import { validateStorage } from './storage-schema.js';
@@ -245,6 +248,10 @@ class IMAPServer extends Stream {
     declare stores: Map<string, MailStore>;
     /** counters of the whole server, see src/stats.ts and control.stats() */
     declare stats: Stats;
+    /** the request journal of the `journal` option, null without it */
+    declare journal: Journal | null;
+    /** the scripted replies of the SMTP listener, from the `smtpScript` option or REST */
+    declare smtpScript: SmtpScript;
     /** the debugUser option compiled, see IMAPConnection#isDebugging() */
     declare debugUserPattern: RegExp | null;
     /** the store that withStore() put in scope, see the `store` getter */
@@ -354,6 +361,12 @@ class IMAPServer extends Stream {
         this.storeScope = null;
         this.mailStoreHandlers = [];
         this.stats = new Stats();
+        this.journal = createJournal(this.options.journal);
+        try {
+            this.smtpScript = new SmtpScript(this.options.smtpScript);
+        } catch (err) {
+            throw new Error('smtpScript: ' + (err as Error).message, { cause: err });
+        }
         this.debugUserPattern = this.options.debugUser ? userPattern(([] as string[]).concat(this.options.debugUser)) : null;
         this.sessionCounter = 0;
         // rules that make the server misbehave on purpose, from the script option or server.script.add(), and the rules
@@ -2153,6 +2166,8 @@ class IMAPConnection {
     declare _quietTimer: ReturnType<typeof setTimeout> | null | undefined;
     /** the command whose tagged response is pending and the session before it ran, see commandCompleted */
     declare _commandStart: CommandStart | null | undefined;
+    /** the journal entry of the running command, which gets the status of its tagged response */
+    declare _journalEntry: ImapJournalEntry | null | undefined;
 
     constructor(server: IMAPServer, socket: net.Socket) {
         this.server = server;
@@ -3984,6 +3999,10 @@ class IMAPConnection {
     commandCompleted(status: string): void {
         const start = this._commandStart as CommandStart;
         this._commandStart = null;
+        if (this._journalEntry) {
+            this._journalEntry.status = status;
+            this._journalEntry = null;
+        }
         const server = this.server;
         this.countCommand(status, performance.now() - start.at);
         if (!server.listenerCount('command') && !server.listenerCount('session')) {
@@ -4101,6 +4120,17 @@ class IMAPConnection {
         const options = this.server.getCommandOptions(command);
         // the session events of the command are worked out when its tagged response goes out, see commandCompleted
         this._commandStart = { tag: element.parsed.tag, command, state: this.state, at: performance.now() };
+        // a line a script rule handles is journaled when it runs as a command, if the rule passes it on
+        this._journalEntry =
+            this.server.journal && !element.script
+                ? this.server.journal.recordCommand({
+                      session: this.sessionNumber,
+                      user: this.username || null,
+                      tag: element.parsed.tag,
+                      command,
+                      attributes: element.parsed.attributes
+                  })
+                : null;
         let done = false;
         const next = () => {
             if (done) {

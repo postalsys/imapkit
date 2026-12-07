@@ -6,6 +6,8 @@
  * requests for a loopback host name (DNS rebinding). Built on node:http only.
  */
 
+import { smtpRuleJson } from './smtp-script.js';
+import type { SmtpRule, SmtpRuleHandle } from './smtp-script.js';
 import http from 'node:http';
 import crypto from 'node:crypto';
 import { ImapKitError, storeError } from './store-operations.js';
@@ -229,6 +231,30 @@ function getRoutes(server: IMAPServer, streams: Set<http.ServerResponse> = new S
             }
         },
         { method: 'GET', path: '/v1/sessions', scope: 'server', summary: 'Connected sessions', handler: () => control.sessions() },
+        {
+            method: 'GET',
+            path: '/v1/journal',
+            scope: 'server',
+            summary: 'The request journal: IMAP commands and SMTP transactions, oldest first (?type=imap|smtp, ?user=, ?since=<seq>)',
+            handler: ({ query }) => {
+                const since = query.get('since');
+                return control.journal({
+                    type: query.get('type') ?? undefined,
+                    user: query.get('user') ?? undefined,
+                    since: since === null ? undefined : Number(since)
+                });
+            }
+        },
+        {
+            method: 'DELETE',
+            path: '/v1/journal',
+            scope: 'server',
+            summary: 'Forgets the entries of the request journal',
+            handler: () => {
+                control.clearJournal();
+                return { cleared: true };
+            }
+        },
         {
             method: 'GET',
             path: '/v1/stats',
@@ -457,6 +483,52 @@ function getRoutes(server: IMAPServer, streams: Set<http.ServerResponse> = new S
                 const handle = server.script.rules.find(rule => String(rule.id) === params.id);
                 if (!handle) {
                     throw storeError('Script rule ' + params.id + ' does not exist', 'NONEXISTENT');
+                }
+                handle.remove();
+                return { deleted: true };
+            }
+        },
+        {
+            method: 'GET',
+            path: '/v1/smtp/rules',
+            scope: 'server',
+            summary: 'Scripted SMTP replies with their hit counts',
+            handler: () => server.smtpScript.rules.map(smtpRuleJson)
+        },
+        {
+            method: 'POST',
+            path: '/v1/smtp/rules',
+            scope: 'server',
+            summary: 'Adds a scripted SMTP reply or a list of them: { stage, match, user, code, message, times }',
+            handler: ({ body }) => {
+                let handles: SmtpRuleHandle | SmtpRuleHandle[];
+                try {
+                    handles = server.smtpScript.add(body as SmtpRule | SmtpRule[]);
+                } catch (err) {
+                    throw storeError((err as Error).message, 'INVALID');
+                }
+                return { status: 201, body: Array.isArray(handles) ? handles.map(smtpRuleJson) : smtpRuleJson(handles) };
+            }
+        },
+        {
+            method: 'DELETE',
+            path: '/v1/smtp/rules',
+            scope: 'server',
+            summary: 'Removes every scripted SMTP reply',
+            handler: () => {
+                server.smtpScript.clear();
+                return { deleted: true };
+            }
+        },
+        {
+            method: 'DELETE',
+            path: '/v1/smtp/rules/{id}',
+            scope: 'server',
+            summary: 'Removes a scripted SMTP reply',
+            handler: ({ params }) => {
+                const handle = server.smtpScript.rules.find(rule => String(rule.id) === params.id);
+                if (!handle) {
+                    throw storeError('SMTP rule ' + params.id + ' does not exist', 'NONEXISTENT');
                 }
                 handle.remove();
                 return { deleted: true };

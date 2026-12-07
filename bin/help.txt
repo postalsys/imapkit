@@ -35,6 +35,9 @@ Usage: imapkit [OPTS]
   --script=<path>          Path to a JSON file with script rules that
                            make the server misbehave on purpose (see
                            "Scripted faults" below)
+  --smtp-script=<path>     Path to a JSON file with rules that make the SMTP
+                           listener refuse with a chosen reply code
+                           (IMAPKIT_SMTP_SCRIPT)
   --plugin=<plugin>        Enables a plugin for the server. See below for
                            available plugins.
   --tls-port=<port>        Also listens for implicit TLS (IMAPS) connections
@@ -73,6 +76,11 @@ Accounts (every user has a mailbox tree of its own, a copy of the storage):
                            in the shape of the users option
   --max-connections=<n>    The most sessions a user can have logged in at
                            once, a login over it gets NO [LIMIT]
+  --journal                Record every IMAP command and SMTP transaction, read
+                           them at GET /v1/journal of the REST API
+                           (IMAPKIT_JOURNAL)
+  --journal-max=<n>        Keep the newest n journal entries, 10000 by default
+                           (IMAPKIT_JOURNAL_MAX)
   --uidvalidity=per-account
                            Gives every account other UIDVALIDITY values
   --debug-user=<pattern>   Like --debug, but only for the sessions of users

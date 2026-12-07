@@ -5,6 +5,8 @@ import type { ScriptRule } from './script.js';
 import type { OAuthOptions } from './oauth/provider.js';
 import type { ConsentPolicy } from './oauth/policy.js';
 import type { MailStore } from './mail-store.js';
+import type { JournalOptions } from './journal.js';
+import type { SmtpRule } from './smtp-script.js';
 
 export type { IMAPServer, IMAPConnection };
 export type { MailStore } from './mail-store.js';
@@ -319,6 +321,10 @@ export interface IMAPServerOptions {
     quirks?: string[] | string | undefined;
     /** seed of the random numbers of script rules with `chance`, so that a run can be repeated */
     scriptSeed?: number | undefined;
+    /** rules that make the SMTP listener refuse with a chosen reply code, see src/smtp-script.ts */
+    smtpScript?: SmtpRule | SmtpRule[] | undefined;
+    /** records every IMAP command and SMTP transaction, see src/journal.ts and README "Request journal" */
+    journal?: boolean | JournalOptions | undefined;
     [key: string]: any;
 }
 
