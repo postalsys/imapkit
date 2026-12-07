@@ -30,6 +30,8 @@ import type { StatsReport } from './stats.js';
 import type { MailStore } from './mail-store.js';
 import type { ConsentPolicy } from './oauth/policy.js';
 import type { IMAPConnection, IMAPServer, Mailbox, Message, StorageMailbox, StorageNamespace, UserData } from './types.js';
+import { messageStructure } from './message-structure.js';
+import type { StructurePart } from './message-structure.js';
 
 /** A mailbox as `getMailbox()` and `listMailboxes()` describe it */
 interface MailboxInfo {
@@ -68,6 +70,10 @@ interface MessageInfo {
     threadId?: string;
     /** the message source, only when asked for */
     raw?: Buffer;
+    /** the BODYSTRUCTURE a FETCH sends, only when asked for with `structure` */
+    bodystructure?: string;
+    /** the BODYSTRUCTURE as a tree of parts with their section numbers, only with `structure` */
+    structure?: StructurePart;
 }
 
 /** A connected session as `sessions()` describes it */
@@ -416,12 +422,18 @@ class Control {
      *
      * @param {String} path Storage name
      * @param {Number} uid UID of the message
-     * @param {Object} [options] `{ raw }`: include the message source, true by default
+     * @param {Object} [options] `{ raw, structure }`: include the message source, true by default; include its
+     *   BODYSTRUCTURE as a FETCH sends it and as a tree of parts (`bodystructure`, `structure`)
      * @return {Object} message info
      */
-    getMessage(path: string, uid: number, options: { raw?: boolean | undefined } = {}): MessageInfo {
+    getMessage(path: string, uid: number, options: { raw?: boolean | undefined; structure?: boolean | undefined } = {}): MessageInfo {
         const mailbox = this.requireMailbox(path, true);
-        return this.describeMessage(this.requireMessages(mailbox, [uid])[0], options.raw !== false);
+        const message = this.requireMessages(mailbox, [uid])[0];
+        const info = this.describeMessage(message, options.raw !== false);
+        if (options.structure) {
+            Object.assign(info, messageStructure(message));
+        }
+        return info;
     }
 
     describeMessage(message: Message, raw: boolean): MessageInfo {
