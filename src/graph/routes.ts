@@ -48,9 +48,9 @@ interface Permissions {
 /** Scope names without the resource prefix: https://graph.microsoft.com/Mail.Read is Mail.Read */
 const shortScope = (scope: string) => scope.replace(/^https:\/\/[^/]+\//, '');
 
-/** The text $search looks in: the subject, the body and the addresses */
+/** The text $search looks in: the subject, the body (when the token may see it) and the addresses */
 const searchable = (resource: Record<string, unknown>): string =>
-    [resource.subject, (resource.body as { content: string }).content, JSON.stringify(resource.from), JSON.stringify(resource.toRecipients)]
+    [resource.subject, (resource.body as { content?: string } | undefined)?.content ?? '', JSON.stringify(resource.from), JSON.stringify(resource.toRecipients)]
         .join('\n')
         .toLowerCase();
 
@@ -318,7 +318,8 @@ class GraphApi {
         if (filter || search) {
             const node = filter;
             entries = entries.filter(entry => {
-                const resource = build(entry);
+                // matched against what the token may see, so Mail.ReadBasic can not probe the body
+                const resource = this.visible(build(entry));
                 return (!node || matches(node, resource)) && (!search || searchable(resource).includes(search));
             });
         }
@@ -602,7 +603,8 @@ function dispatch(server: IMAPServer, user: string, permissions: Permissions, re
     if (!permissions.read && !(request.method === 'POST' && rest.join('/') === 'sendMail')) {
         throw accessDenied();
     }
-    if (permissions.basicOnly && /\/(\$value|attachments)(\/|$)/.test(request.path)) {
+    // decided on the decoded segments the router uses: on the raw path, %24value would slip past
+    if (permissions.basicOnly && rest.some(segment => segment === '$value' || segment === 'attachments')) {
         throw accessDenied();
     }
     return new GraphApi(server, user, permissions).route({ ...request, segments: rest });

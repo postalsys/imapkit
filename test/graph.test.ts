@@ -372,6 +372,25 @@ describe('Microsoft Graph mail', () => {
         assert.strictEqual(listed.bodyPreview, undefined);
         assert.ok(listed.subject);
         assert.strictEqual((await graph(`/v1.0/me/messages/${listed.id}?$expand=attachments`, { token: basic })).status, 403);
+
+        // percent-encoded segments route the same way, so they are refused the same way, on their own and in a batch
+        for (const path of [`/v1.0/me/messages/${listed.id}/%24value`, `/v1.0/me/messages/${listed.id}/%61ttachments`]) {
+            assert.strictEqual((await graph(path, { token: basic })).status, 403, path);
+        }
+        const batched = await graph('/v1.0/$batch', {
+            token: basic,
+            body: { requests: [{ id: '1', method: 'GET', url: `/me/messages/${listed.id}/%24value` }] }
+        });
+        assert.strictEqual(batched.body.responses[0].status, 403);
+
+        // $search and $filter see only what the token may see: a word only the seeded bodies hold ("Hello number n")
+        const word = 'number';
+        const search = `/v1.0/me/mailFolders/inbox/messages?$search=${encodeURIComponent(`"${word}"`)}`;
+        const filter = `/v1.0/me/mailFolders/inbox/messages?$filter=${encodeURIComponent(`contains(body/content,'${word}')`)}`;
+        for (const path of [search, filter]) {
+            assert.ok((await graph(path)).body.value.length > 0, `a full token finds it: ${path}`);
+            assert.deepStrictEqual((await graph(path, { token: basic })).body.value, [], `Mail.ReadBasic does not: ${path}`);
+        }
     });
 
     it('validates a subscription URL, then posts created, updated and deleted notifications for the folders it covers', async t => {
