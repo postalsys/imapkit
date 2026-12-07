@@ -14,6 +14,7 @@ import https from 'node:https';
 import { consentPage, indexPage, messagePage } from './pages.js';
 import type { OAuthProvider, AuthorizeResult, JsonResult, PendingRequest } from './provider.js';
 import { isLoopback, readRaw } from '../rest.js';
+import { googleUserinfo, handleGmail } from '../gmail/routes.js';
 
 // a form of a mail client sign-in is small, larger bodies are refused
 const BODY_LIMIT = 64 * 1024;
@@ -108,6 +109,16 @@ function sendJson(res: http.ServerResponse, result: JsonResult): void {
  * @param {String} [host] Host header
  * @return {Boolean} true if the form may come from there
  */
+/** A Google API answer: JSON, or no body at all (204) */
+function sendAnswer(res: http.ServerResponse, answer: { status: number; body?: unknown }): void {
+    if (answer.body === undefined) {
+        res.writeHead(answer.status, { ...SECURITY_HEADERS, ...CORS_HEADERS });
+        res.end();
+        return;
+    }
+    sendJson(res, { status: answer.status, body: answer.body });
+}
+
 function sameSite(origin: string | undefined, issuer: string, host: string | undefined): boolean {
     if (!origin || origin === 'null' || origin === new URL(issuer).origin) {
         return true;
@@ -168,6 +179,20 @@ function createOAuthServer(
         if (method === 'OPTIONS') {
             res.writeHead(204, { ...CORS_HEADERS, 'Access-Control-Max-Age': '600' });
             return res.end();
+        }
+        if (provider.options.google) {
+            // Google's own paths for the same endpoints, and the Gmail API
+            if (/^\/(upload\/)?gmail\/v1\//.test(url.pathname)) {
+                return sendAnswer(res, await handleGmail(provider.server, provider, req, url));
+            }
+            switch (route) {
+                case 'GET /o/oauth2/v2/auth':
+                case 'GET /o/oauth2/auth':
+                    return answerAuthorize(res, provider.authorize(url.searchParams), 302);
+                case 'GET /oauth2/v2/userinfo':
+                case 'GET /oauth2/v3/userinfo':
+                    return sendAnswer(res, googleUserinfo(provider, req.headers.authorization));
+            }
         }
         switch (route) {
             case 'GET /':

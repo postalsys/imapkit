@@ -1,0 +1,18 @@
+/** The Google scopes of the `oauth.google` option, kept apart so the OAuth provider can read them without the routes */
+
+/** Gmail scopes the provider knows with `oauth.google`, and what the consent page says about them */
+export const GOOGLE_SCOPES: Record<string, string> = {
+    'https://mail.google.com/': 'Read, compose, send and permanently delete all your email from Gmail',
+    'https://www.googleapis.com/auth/gmail.modify': 'Read, compose and send emails from your Gmail account',
+    'https://www.googleapis.com/auth/gmail.readonly': 'View your email messages and settings',
+    'https://www.googleapis.com/auth/gmail.metadata': 'View your email message metadata such as labels and headers',
+    'https://www.googleapis.com/auth/gmail.send': 'Send email on your behalf',
+    'https://www.googleapis.com/auth/gmail.compose': 'Manage drafts and send emails',
+    'https://www.googleapis.com/auth/gmail.insert': 'Add emails into your Gmail mailbox',
+    'https://www.googleapis.com/auth/gmail.labels': 'See and edit your email labels',
+    'https://www.googleapis.com/auth/pubsub': 'View and manage Pub/Sub topics and subscriptions',
+    'https://www.googleapis.com/auth/userinfo.email': 'See your primary email address',
+    'https://www.googleapis.com/auth/userinfo.profile': 'See your personal info',
+    email: 'See your primary email address',
+    profile: 'See your personal info'
+};

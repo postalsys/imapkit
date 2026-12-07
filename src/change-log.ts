@@ -39,6 +39,11 @@ export interface ChangeEntry {
     threadId?: string | null | undefined;
     /** the flags of the message after the change, for added and flags */
     flags?: string[] | undefined;
+    /** the flags before the change, for flags; missing when the message was not known yet */
+    previousFlags?: string[] | undefined;
+    /** how many mailboxes hold the EMAILID after the change, for added and removed: 1 for a new message, 0 when the
+     * last copy is gone, more for a copy into another mailbox (a label added or removed) */
+    copies?: number | undefined;
 }
 
 /** Where a message is: one mailbox and the message in it */
@@ -60,6 +65,10 @@ export interface ChangeLog {
 interface AccountLog {
     entries: ChangeEntry[];
     last: number;
+    /** mailboxes that hold each EMAILID, null until the first change of the account reads the store */
+    copies: Map<string, number> | null;
+    /** the flags each message had when it was last seen, to report what a flag change changed */
+    flags: WeakMap<Message, string[]>;
 }
 
 const STATE_KEY = 'change-log';
@@ -76,7 +85,7 @@ export function attachChangeLog(server: IMAPServer, options: boolean | ChangeLog
 
     const accountLog = (store: MailStore): AccountLog => {
         if (!(STATE_KEY in store.state)) {
-            store.state[STATE_KEY] = { entries: [], last: 0 };
+            store.state[STATE_KEY] = { entries: [], last: 0, copies: null, flags: new WeakMap() };
         }
         return store.state[STATE_KEY];
     };
@@ -90,32 +99,88 @@ export function attachChangeLog(server: IMAPServer, options: boolean | ChangeLog
         }
     };
 
-    const messageEntry = (type: ChangeType, mailbox: Mailbox, message: Message, withFlags: boolean) => ({
+    const messageEntry = (type: ChangeType, mailbox: Mailbox, message: Message) => ({
         type,
         path: mailbox.path,
         uid: message.uid,
         emailId: message.EMAILID || null,
-        threadId: message.THREADID || null,
-        ...(withFlags ? { flags: message.flags.slice() } : {})
+        threadId: message.THREADID || null
     });
 
+    // The copies of every EMAILID and the flags of every message, read from the store when it is built (its messages
+    // came from storage, not from changes) and kept up to date by the changes after it. A store built before the log
+    // was attached is read at its first change instead: the events run after the change, so that read already holds
+    // the change, which `fresh` tells the handlers (the counts need no adjusting, the flags before it are unknown)
+    const readStore = (store: MailStore): Map<string, number> => {
+        const log = accountLog(store);
+        const copies = new Map<string, number>();
+        for (const mailbox of Object.values(store.folderCache)) {
+            for (const message of mailbox.messages || []) {
+                if (message.EMAILID && !message.ghost) {
+                    copies.set(message.EMAILID, (copies.get(message.EMAILID) || 0) + 1);
+                }
+                log.flags.set(message, message.flags.slice());
+            }
+        }
+        log.copies = copies;
+        return copies;
+    };
+
+    const ensureIndex = (store: MailStore): { copies: Map<string, number>; fresh: boolean } => {
+        const log = accountLog(store);
+        if (log.copies) {
+            return { copies: log.copies, fresh: false };
+        }
+        return { copies: readStore(store), fresh: true };
+    };
+
+    const countCopies = (copies: Map<string, number>, emailId: string, change: number): number => {
+        const count = Math.max(0, (copies.get(emailId) || 0) + change);
+        if (count) {
+            copies.set(emailId, count);
+        } else {
+            copies.delete(emailId);
+        }
+        return count;
+    };
+
+    server.on('storeCreated', (store: MailStore) => readStore(store));
+
     server.on('append', (mailbox: Mailbox, messages: Message[]) => {
+        const log = accountLog(mailbox.store);
+        const { copies, fresh } = ensureIndex(mailbox.store);
         for (const message of messages) {
-            record(mailbox.store, messageEntry('added', mailbox, message, true));
+            const count = message.EMAILID ? countCopies(copies, message.EMAILID, fresh ? 0 : 1) : undefined;
+            log.flags.set(message, message.flags.slice());
+            record(mailbox.store, {
+                ...messageEntry('added', mailbox, message),
+                flags: message.flags.slice(),
+                ...(count !== undefined ? { copies: count } : {})
+            });
         }
     });
 
     server.on('expunge', (mailbox: Mailbox, messages: Message[]) => {
+        const { copies, fresh } = ensureIndex(mailbox.store);
         for (const message of messages) {
-            record(mailbox.store, messageEntry('removed', mailbox, message, false));
+            const count = message.EMAILID ? countCopies(copies, message.EMAILID, fresh ? 0 : -1) : undefined;
+            record(mailbox.store, { ...messageEntry('removed', mailbox, message), ...(count !== undefined ? { copies: count } : {}) });
         }
     });
 
     server.on('notify', (event: NotifyEvent) => {
         const mailbox = event.mailbox;
         if (event.command.flagUpdate && mailbox && typeof mailbox === 'object') {
+            const log = accountLog(mailbox.store);
+            const { fresh } = ensureIndex(mailbox.store);
             for (const message of event.command.flagUpdate) {
-                record(mailbox.store, messageEntry('flags', mailbox, message, true));
+                const previousFlags = fresh ? undefined : log.flags.get(message);
+                log.flags.set(message, message.flags.slice());
+                record(mailbox.store, {
+                    ...messageEntry('flags', mailbox, message),
+                    flags: message.flags.slice(),
+                    ...(previousFlags ? { previousFlags } : {})
+                });
             }
         }
     });

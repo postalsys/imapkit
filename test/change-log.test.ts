@@ -94,6 +94,13 @@ describe('Change log', () => {
             ]
         );
 
+        // the copies after each change: a new message, a copy (a label added), the moved copy, the last INBOX copy gone
+        assert.deepStrictEqual(
+            entries!.map(entry => entry.copies),
+            [1, undefined, 2, undefined, 3, 2, undefined, 1]
+        );
+        assert.deepStrictEqual(entries![3].previousFlags, ['\\Seen']);
+
         // after a change id: only the newer ones
         assert.deepStrictEqual(summary(changes(target, 'alice', 6).changes), ['mailboxRenamed Old Archive', 'added INBOX 2']);
         assert.deepStrictEqual(changes(target, 'alice', 8).changes, []);

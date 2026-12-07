@@ -10,6 +10,7 @@
  * pages. Times come from `server.now()`, so tests with a fixed clock can let tokens expire.
  */
 
+import { GOOGLE_SCOPES } from '../gmail/scopes.js';
 import crypto from 'node:crypto';
 import { ImapKitError } from '../store-operations.js';
 import { isLoopback, safeEqual } from '../rest.js';
@@ -49,6 +50,8 @@ export interface OAuthOptions {
     scopes?: Record<string, string> | undefined;
     /** the scope that IMAP and SMTP logins need, `mail` by default */
     mailScope?: string | undefined;
+    /** Google's OAuth paths and scopes, and the Gmail API on the same server (src/gmail/routes.ts) */
+    google?: boolean | undefined;
     /** `refuse` (default) answers a request for an unknown scope with invalid_scope, `drop` grants the others */
     unknownScopes?: 'refuse' | 'drop' | undefined;
     /** `offline_access` (default) issues refresh tokens only for that scope, `always` for every code exchange */
@@ -394,7 +397,9 @@ class OAuthProvider {
         if (typeof this.mailScope !== 'string' || !SCOPE_TOKEN.test(this.mailScope)) {
             throw new Error('oauth.mailScope must be a scope token (RFC 6749 section 3.3)');
         }
-        this.scopes = Object.assign({}, STANDARD_SCOPES, { [this.mailScope]: 'Read, send and manage your mail over IMAP and SMTP' });
+        this.scopes = Object.assign({}, STANDARD_SCOPES, this.options.google ? GOOGLE_SCOPES : {}, {
+            [this.mailScope]: 'Read, send and manage your mail over IMAP and SMTP'
+        });
         for (const [name, description] of Object.entries(this.options.scopes || {})) {
             if (!SCOPE_TOKEN.test(name) || typeof description !== 'string') {
                 throw new Error('oauth.scopes maps scope tokens (RFC 6749 section 3.3) to descriptions, ' + JSON.stringify(name) + ' is not one');

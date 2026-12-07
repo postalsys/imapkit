@@ -21,6 +21,7 @@ import { MailStore, storeSettingError } from './mail-store.js';
 import { Stats } from './stats.js';
 import { createJournal } from './journal.js';
 import { attachChangeLog } from './change-log.js';
+import { trackLabelIds } from './gmail/routes.js';
 import { SmtpScript } from './smtp-script.js';
 import type { Journal, ImapJournalEntry } from './journal.js';
 import type { ChangeLog } from './change-log.js';
@@ -366,7 +367,20 @@ class IMAPServer extends Stream {
         this.mailStoreHandlers = [];
         this.stats = new Stats();
         this.journal = createJournal(this.options.journal);
-        this.changeLog = this.options.changeLog ? attachChangeLog(this, this.options.changeLog) : null;
+        // the Gmail API of the OAuth provider reads messages by EMAILID and history from the change log
+        const google = !!(this.options.oauth && this.options.oauth.google);
+        if (google) {
+            const plugins = ([] as NonNullable<IMAPServerOptions['plugins']>[]).concat(this.options.plugins || []).flat();
+            if (!plugins.some(plugin => typeof plugin === 'string' && plugin.toUpperCase() === 'OBJECTID')) {
+                plugins.push('OBJECTID');
+            }
+            this.options.plugins = plugins;
+        }
+        const changeLog = this.options.changeLog === undefined && google ? true : this.options.changeLog;
+        this.changeLog = changeLog ? attachChangeLog(this, changeLog) : null;
+        if (google) {
+            trackLabelIds(this);
+        }
         try {
             this.smtpScript = new SmtpScript(this.options.smtpScript);
         } catch (err) {

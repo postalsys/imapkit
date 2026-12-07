@@ -545,6 +545,35 @@ server.control.locateEmail('M1');
 - Each account keeps the newest 10,000 entries (`changeLog: { max }`). `changes` is `null` when entries after the requested id were dropped, or for an id the log never gave: the client has to read the mailboxes again, the way Gmail answers 404 for a history id that is too old.
 - Over REST: `GET /v1/changes?since=<id>` and `GET /v1/emails/{emailId}`, and per account under `/v1/accounts/{user}/`. Without the option both answer 400.
 
+## Gmail API
+
+With `oauth: { google: true }`, the HTTP server of the OAuth provider also answers as Google: its OAuth paths (`/o/oauth2/v2/auth`, `/token`, `/revoke`, `/oauth2/v2/userinfo`), its Gmail scopes, and the Gmail API under `/gmail/v1/` and `/upload/gmail/v1/`. A client pointed at that origin instead of `https://gmail.googleapis.com` and `https://oauth2.googleapis.com` signs in and uses the Gmail API against the same mailboxes IMAP shows. The option loads the OBJECTID plugin and turns the [change log](#change-log) on.
+
+```javascript
+const server = imapkit({
+    oauth: { google: true, consent: 'approve', clients: { myapp: { secret: 's3cret', redirectUris: ['http://127.0.0.1/cb'] } } },
+    users: { 'alice@example.com': { password: 'pw' } },
+    storage: {
+        INBOX: {},
+        '': {
+            folders: {
+                '[Gmail]': {
+                    flags: ['\\Noselect'],
+                    folders: { 'All Mail': { 'special-use': '\\All' }, Sent: { 'special-use': '\\Sent' }, Trash: { 'special-use': '\\Trash' } }
+                }
+            }
+        }
+    }
+});
+```
+
+- A Gmail message is one `EMAILID`: the mailboxes that hold it are its labels. INBOX is `INBOX`, a special-use mailbox is the system label of its use (`\Sent` SENT, `\Drafts` DRAFT, `\Trash` TRASH, `\Junk` SPAM, `\Important` IMPORTANT), `\All` is All Mail and no label, any other mailbox is a user label (`Label_1` ...). `UNREAD` is a message without `\Seen`, `STARRED` one with `\Flagged`.
+- Adding a label copies the message into that mailbox, removing one expunges the copy there; a message whose last label is removed stays in All Mail. A send stores the message under SENT, and in the INBOX of every recipient that is a user of the server (also the sender's own).
+- `users.history` comes from the change log: a new message is `messagesAdded`, a copy into another mailbox `labelsAdded`, the last copy gone `messagesDeleted`, a `\Seen` or `\Flagged` change `labelsAdded` / `labelsRemoved` of UNREAD or STARRED. A `startHistoryId` older than the log answers 404, as Gmail does.
+- Routes: profile, labels (list, get, create, update, delete), messages (list with `labelIds`, `q` and paging, get in the minimal, metadata, full and raw formats, insert, import, send, modify, batchModify, trash, untrash, delete, batchDelete, attachments), threads (list, get), history, drafts (list, send), watch and stop, settings/sendAs and settings/language. The `q` operators are `from:`, `to:`, `cc:`, `bcc:`, `subject:`, `rfc822msgid:`, `after:`, `before:`, `larger:`, `smaller:`, `is:`, `label:`, `in:` and bare words; any other is a 400, so a client never believes a search narrowed a listing when it did not.
+- Each scope allows what Google documents for it: `https://mail.google.com/` everything, `gmail.modify` all but permanent deletion, `gmail.readonly` every read, `gmail.metadata` reads without message content or search, `gmail.send` and `gmail.compose` sending (compose also drafts), `gmail.insert` adding messages, `gmail.labels` the labels.
+- Not like Gmail yet: trash moves a message to Trash without remembering its user labels (untrash puts it in All Mail), and page tokens are offsets, so a message deleted between two pages moves the next page by one. Errors have Google's shape (`{ error: { code, message, errors, status } }`).
+
 ## Scripted SMTP replies
 
 The SMTP listener accepts every message unless a rule says otherwise. Rules (the `smtpScript` option, `--smtp-script=<file>`, `server.smtpScript.add()` or `POST /v1/smtp/rules`) make it refuse a connection, a login, a sender, a recipient or a message with a chosen reply code, to test how a client handles greylisting, rejections and a server that hangs up:
