@@ -527,6 +527,24 @@ server.control.journal({ type: 'smtp' });
 - What is journaled: every IMAP command the parser accepted (a line answered `BAD` for its syntax is not), and every SMTP transaction that reached DATA, with the recipients a [scripted reply](#scripted-smtp-replies) refused in `rejected`. A command a [script rule](#scripted-faults) answers on its own is not journaled; one it passes on is, when it runs.
 - The newest 10,000 entries are kept (`journal: { max }`, `--journal-max`).
 
+## Change log
+
+With the `changeLog` option (`imapkit({ changeLog: true, plugins: ['OBJECTID'] })`), every account keeps one ordered log of the changes to its messages and mailboxes, whatever made them: IMAP commands, the SMTP listener, the control API. A message is known by its `EMAILID` (the OBJECTID plugin), which COPY and MOVE keep, so the mailboxes that hold an `EMAILID` are the labels of that message. An API that reports changes since a point, like a Gmail history id or a Graph delta token, reads them here and cannot drift from what IMAP shows.
+
+```javascript
+const server = imapkit({ changeLog: true, plugins: ['OBJECTID', 'MOVE'] });
+// ... a client appends, copies, flags and moves messages ...
+server.control.changes(0);
+// { current: 6, changes: [{ id: 1, type: 'added', at, path: 'INBOX', uid: 1, emailId: 'M1', threadId: 'T1', flags: ['\\Seen'] }, ...] }
+server.control.changes(4); // only the changes after id 4
+server.control.locateEmail('M1');
+// [{ path: 'Archive', uid: 1, flags: ['\\Seen'], threadId: 'T1' }, { path: 'INBOX', uid: 1, ... }]
+```
+
+- Entry types are `added`, `removed` and `flags` for messages (with `uid`, `emailId`, `threadId`, and the flags after the change) and `mailboxCreated`, `mailboxDeleted` and `mailboxRenamed` for mailboxes (a rename has `oldPath`). A MOVE is a `removed` and an `added` with the same `emailId`.
+- Each account keeps the newest 10,000 entries (`changeLog: { max }`). `changes` is `null` when entries after the requested id were dropped, or for an id the log never gave: the client has to read the mailboxes again, the way Gmail answers 404 for a history id that is too old.
+- Over REST: `GET /v1/changes?since=<id>` and `GET /v1/emails/{emailId}`, and per account under `/v1/accounts/{user}/`. Without the option both answer 400.
+
 ## Scripted SMTP replies
 
 The SMTP listener accepts every message unless a rule says otherwise. Rules (the `smtpScript` option, `--smtp-script=<file>`, `server.smtpScript.add()` or `POST /v1/smtp/rules`) make it refuse a connection, a login, a sender, a recipient or a message with a chosen reply code, to test how a client handles greylisting, rejections and a server that hangs up:

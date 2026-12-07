@@ -26,6 +26,8 @@ and show real responses. `{path}` is a mailbox [storage name, URL encoded](./ove
 | `GET`    | `/v1/stats`                             | `stats()`                                                              | 200      |
 | `GET`    | `/v1/journal`                           | `journal()`, see [request journal](../guides/request-journal.md)       | 200      |
 | `DELETE` | `/v1/journal`                           | `clearJournal()`                                                       | 200      |
+| `GET`    | `/v1/changes`                           | `changes(since)`, see the README "Change log"                          | 200      |
+| `GET`    | `/v1/emails/{emailId}`                  | `locateEmail(emailId)`                                                 | 200      |
 | `GET`    | `/v1/smtp/rules`                        | scripted SMTP replies, see [SMTP replies](../guides/smtp-replies.md)   | 200      |
 | `POST`   | `/v1/smtp/rules`                        | `smtpScript.add()`                                                     | 201      |
 | `DELETE` | `/v1/smtp/rules`                        | `smtpScript.clear()`                                                   | 200      |

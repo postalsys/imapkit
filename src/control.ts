@@ -8,6 +8,7 @@
  */
 
 import type { JournalEntry, JournalQuery } from './journal.js';
+import type { ChangeEntry, ChangeLog } from './change-log.js';
 import validateMailboxName from './mailbox-name.js';
 import {
     ImapKitError,
@@ -460,6 +461,43 @@ class Control {
      */
     sessions(): SessionInfo[] {
         return [...this.server.connections].map(connection => connection.describe()).sort((a, b) => a.session - b.session);
+    }
+
+    // Change log
+
+    /**
+     * The changes of the account after `since` (src/change-log.ts), oldest first
+     *
+     * @param {Number} [since] the id of a change already read, 0 for every change kept
+     * @return {Object} `{ current, changes }`, `changes` null when changes after `since` were dropped: the client
+     *   has to read the mailboxes again
+     * @throws {ImapKitError} INVALID without the `changeLog` option, or for a `since` that is not an id
+     */
+    changes(since = 0): { current: number; changes: ChangeEntry[] | null } {
+        const log = this.requireChangeLog();
+        if (!Number.isInteger(since) || since < 0) {
+            throw new ImapKitError('since must be the id of a change', 'INVALID');
+        }
+        return { current: log.current(this.server.store), changes: log.since(this.server.store, since) };
+    }
+
+    /**
+     * Every mailbox of the account that holds the message with this EMAILID: its labels
+     *
+     * @param {String} emailId EMAILID of the OBJECTID plugin
+     * @return {Array} `{ path, uid, flags, threadId }`, ordered by mailbox
+     */
+    locateEmail(emailId: string): { path: string; uid: number; flags: string[]; threadId: string | null }[] {
+        return this.requireChangeLog()
+            .locate(this.server.store, emailId)
+            .map(({ path, message }) => ({ path, uid: message.uid, flags: message.flags.slice(), threadId: message.THREADID || null }));
+    }
+
+    requireChangeLog(): ChangeLog {
+        if (!this.server.changeLog) {
+            throw new ImapKitError('The change log is off, start the server with the changeLog option', 'INVALID');
+        }
+        return this.server.changeLog;
     }
 
     // Request journal

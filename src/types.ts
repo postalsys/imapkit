@@ -6,6 +6,7 @@ import type { OAuthOptions } from './oauth/provider.js';
 import type { ConsentPolicy } from './oauth/policy.js';
 import type { MailStore } from './mail-store.js';
 import type { JournalOptions } from './journal.js';
+import type { ChangeLogOptions } from './change-log.js';
 import type { SmtpRule } from './smtp-script.js';
 
 export type { IMAPServer, IMAPConnection };
@@ -325,6 +326,8 @@ export interface IMAPServerOptions {
     smtpScript?: SmtpRule | SmtpRule[] | undefined;
     /** records every IMAP command and SMTP transaction, see src/journal.ts and README "Request journal" */
     journal?: boolean | JournalOptions | undefined;
+    /** records every change of each account in one sequence, see src/change-log.ts */
+    changeLog?: boolean | ChangeLogOptions | undefined;
     [key: string]: any;
 }
 

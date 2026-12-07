@@ -20,8 +20,10 @@ import { Control, checkUserOAuth } from './control.js';
 import { MailStore, storeSettingError } from './mail-store.js';
 import { Stats } from './stats.js';
 import { createJournal } from './journal.js';
+import { attachChangeLog } from './change-log.js';
 import { SmtpScript } from './smtp-script.js';
 import type { Journal, ImapJournalEntry } from './journal.js';
+import type { ChangeLog } from './change-log.js';
 import { expandUserTemplate, uidvalidityOffset, userPattern } from './users.js';
 import { resolveQuirks } from './quirks.js';
 import { validateStorage } from './storage-schema.js';
@@ -250,6 +252,8 @@ class IMAPServer extends Stream {
     declare stats: Stats;
     /** the request journal of the `journal` option, null without it */
     declare journal: Journal | null;
+    /** the change log of the `changeLog` option (src/change-log.ts), null without it */
+    declare changeLog: ChangeLog | null;
     /** the scripted replies of the SMTP listener, from the `smtpScript` option or REST */
     declare smtpScript: SmtpScript;
     /** the debugUser option compiled, see IMAPConnection#isDebugging() */
@@ -362,6 +366,7 @@ class IMAPServer extends Stream {
         this.mailStoreHandlers = [];
         this.stats = new Stats();
         this.journal = createJournal(this.options.journal);
+        this.changeLog = this.options.changeLog ? attachChangeLog(this, this.options.changeLog) : null;
         try {
             this.smtpScript = new SmtpScript(this.options.smtpScript);
         } catch (err) {

@@ -337,6 +337,21 @@ function getRoutes(server: IMAPServer, streams: Set<http.ServerResponse> = new S
                 return { deleted: true };
             }
         },
+        {
+            method: 'GET',
+            path: '/v1/changes',
+            summary: 'Changes of the account after a change id, oldest first (?since=<id>); changes is null when the ones after it were dropped',
+            handler: ({ query }) => {
+                const since = query.get('since');
+                return control.changes(since === null ? 0 : Number(since));
+            }
+        },
+        {
+            method: 'GET',
+            path: '/v1/emails/{emailId}',
+            summary: 'Every mailbox that holds the message with this EMAILID (its labels)',
+            handler: ({ params }) => control.locateEmail(params.emailId)
+        },
         { method: 'GET', path: '/v1/mailboxes', summary: 'Every mailbox', handler: () => control.listMailboxes() },
         {
             method: 'POST',
