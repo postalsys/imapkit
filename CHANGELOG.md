@@ -1,5 +1,24 @@
 # Changelog
 
+## [6.1.0](https://github.com/postalsys/imapkit/compare/v6.0.0...v6.1.0) (2026-12-07)
+
+
+### Features
+
+* change log of every account, the protocol-neutral view the Gmail and Graph emulators read ([865455e](https://github.com/postalsys/imapkit/commit/865455e59b004e8c26705893b8693399d1dcb898))
+* change notifications for the Graph emulator ([46af75d](https://github.com/postalsys/imapkit/commit/46af75d3cd0f33413602b57d506d77a704afdede))
+* Cloud Pub/Sub emulator and the JWT bearer grant of service accounts ([85f6fe6](https://github.com/postalsys/imapkit/commit/85f6fe6f605773541dfc0107738bb8347af89b4f))
+* Gmail API emulator on the OAuth provider (oauth.google) ([98cc7c8](https://github.com/postalsys/imapkit/commit/98cc7c89b0bed575b92ce44bd56091407e71e0fb))
+* Microsoft Graph mail emulator on the OAuth provider (oauth.microsoft) ([c7f5622](https://github.com/postalsys/imapkit/commit/c7f56229f38b43837218923ac28f82cf37e38887))
+* request journal of IMAP commands and SMTP transactions, and scripted SMTP replies ([8614dd8](https://github.com/postalsys/imapkit/commit/8614dd8fcb0189c13bdb3b9d08db7b8793ae2632))
+* sending, drafts, uploads and $batch for the Graph emulator ([11c388c](https://github.com/postalsys/imapkit/commit/11c388c61757cf54b3e5d39ed23e5ca19e22f423))
+* the BODYSTRUCTURE of a message from the control API and the REST API ([#128](https://github.com/postalsys/imapkit/issues/128)) ([65ce631](https://github.com/postalsys/imapkit/commit/65ce6310feef40c1fad9b3a7067dd9a817b42ca5))
+
+
+### Bug Fixes
+
+* keep a Mail.ReadBasic token away from message content in the Graph emulator ([0cdf1d2](https://github.com/postalsys/imapkit/commit/0cdf1d2a9d13ca4bdf0355ec6fe3e1ca1e3f1827))
+
 ## [6.0.0](https://github.com/postalsys/imapkit/compare/v5.6.0...v6.0.0) (2026-12-06)
 
 
