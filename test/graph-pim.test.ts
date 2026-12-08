@@ -204,11 +204,20 @@ describe('Microsoft Graph calendars, contacts and To Do', () => {
                 recurrence: { pattern: { type: 'absoluteMonthly', interval: 1, dayOfMonth: 31 }, range: { type: 'noEnd', startDate: '2024-01-31' } }
             })
         });
+        // the second Tuesday of every month
+        await graph(`/v1.0/me/calendars/${calendar}/events`, {
+            body: event('Board', '2024-04-09T15:00:00', '2024-04-09T16:00:00', {
+                recurrence: {
+                    pattern: { type: 'relativeMonthly', interval: 1, daysOfWeek: ['tuesday'], index: 'second' },
+                    range: { type: 'noEnd', startDate: '2024-04-09' }
+                }
+            })
+        });
         assert.strictEqual(
             (
                 await graph(`/v1.0/me/calendars/${calendar}/events`, {
                     body: event('Odd', '2024-05-01T12:00:00', '2024-05-01T12:30:00', {
-                        recurrence: { pattern: { type: 'relativeMonthly' }, range: { type: 'noEnd' } }
+                        recurrence: { pattern: { type: 'hourly' }, range: { type: 'noEnd' } }
                     })
                 })
             ).status,
@@ -233,12 +242,29 @@ describe('Microsoft Graph calendars, contacts and To Do', () => {
             'Standup 2024-05-06',
             'Standup 2024-05-08',
             'Standup 2024-05-13',
+            'Board 2024-05-14',
             'Rent 2024-05-31'
         ]);
         const occurrence = all.find(item => item.subject === 'Standup');
         assert.strictEqual(occurrence.type, 'occurrence');
         assert.ok(occurrence.seriesMasterId);
-        assert.strictEqual((await graph('/v1.0/me/events/' + occurrence.seriesMasterId)).body.type, 'seriesMaster');
+        const master = (await graph('/v1.0/me/events/' + occurrence.seriesMasterId)).body;
+        assert.strictEqual(master.type, 'seriesMaster');
+        // stored as RRULE lines, read back as the pattern it was written with
+        assert.deepStrictEqual(master.recurrence.pattern.daysOfWeek, ['monday', 'wednesday']);
+        assert.strictEqual(master.recurrence.pattern.type, 'weekly');
+        assert.deepStrictEqual(
+            { type: master.recurrence.range.type, numberOfOccurrences: master.recurrence.range.numberOfOccurrences },
+            { type: 'numbered', numberOfOccurrences: 4 }
+        );
+        const board = all.find(item => item.subject === 'Board');
+        const boardMaster = (await graph('/v1.0/me/events/' + board.seriesMasterId)).body.recurrence.pattern;
+        assert.deepStrictEqual(
+            { type: boardMaster.type, index: boardMaster.index, daysOfWeek: boardMaster.daysOfWeek },
+            { type: 'relativeMonthly', index: 'second', daysOfWeek: ['tuesday'] }
+        );
+        const stored = ctx.server.control.account('alice@example.com').pimItems(calendar) as { id: string; data: { recurrence: string[] } }[];
+        assert.deepStrictEqual(stored.find(item => item.id === board.seriesMasterId)?.data.recurrence, ['RRULE:FREQ=MONTHLY;BYDAY=2TU']);
         assert.strictEqual((await graph(`/v1.0/me/calendars/${calendar}/calendarView`)).status, 400);
         assert.strictEqual((await graph(`/v1.0/me/calendars/${calendar}/calendarView?${window}&$top=0`)).status, 400);
         assert.strictEqual((await graph(`/v1.0/me/calendars/${calendar}/events?$top=2`)).body.value.length, 2);

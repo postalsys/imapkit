@@ -11,11 +11,10 @@
  */
 
 import { PimStore, type PimItem } from '../pim/store.js';
+import { RecurrenceError, expand, parseSeries, seriesLines, type Occurrence, type Rule } from '../pim/recurrence.js';
 import type { IMAPServer } from '../server.js';
 import { select } from './resource.js';
 import { GRAPH_ORIGIN, PAGE_DEFAULT, PAGE_MAX, GraphError, accessDenied, badRequest, itemNotFound, readJson, type Answer, type Request } from './http.js';
-// what one calendarView expands at most, so a series without an end can not run away
-const OCCURRENCE_LIMIT = 1000;
 const PHOTO_LIMIT = 4 * 1024 * 1024;
 
 export interface PimPermissions {
@@ -278,7 +277,7 @@ function eventData(body: Record<string, any>, account: string): Record<string, a
         data.categories = Array.isArray(body.categories) ? body.categories.map(String) : [];
     }
     if ('recurrence' in body) {
-        data.recurrence = body.recurrence ? checkRecurrence(body.recurrence) : null;
+        data.recurrence = body.recurrence ? graphToLines(body.recurrence) : null;
     }
     if ('isOnlineMeeting' in body) {
         data.onlineMeeting = !!body.isOnlineMeeting;
@@ -312,75 +311,143 @@ function extendedProperties(value: unknown): Record<string, string> {
     return out;
 }
 
-const PATTERNS = ['daily', 'weekly', 'absoluteMonthly', 'absoluteYearly'];
 const WEEKDAYS = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
+const INDEX: Record<string, number> = { first: 1, second: 2, third: 3, fourth: 4, last: -1 };
+const invalidRecurrence = (message: string) => badRequest(message, 'ErrorInvalidRecurrence');
 
-/** The recurrence patterns calendarView expands; others are refused rather than shown wrong */
-function checkRecurrence(value: any): Record<string, any> {
+/** A Graph patternedRecurrence as the store's recurrence lines (RRULE) */
+function graphToLines(value: any): string[] {
     const pattern = value && value.pattern;
     const range = value && value.range;
-    if (!pattern || !range || !PATTERNS.includes(pattern.type)) {
-        throw badRequest(`Recurrence pattern '${pattern && pattern.type}' is not supported by ImapKit.`, 'ErrorInvalidRecurrence');
+    if (!pattern || !range) {
+        throw invalidRecurrence('A recurrence has a pattern and a range.');
     }
-    if (!['endDate', 'noEnd', 'numbered'].includes(range.type)) {
-        throw badRequest('A recurrence range is endDate, noEnd or numbered.', 'ErrorInvalidRecurrence');
+    const interval = pattern.interval === undefined ? 1 : Number(pattern.interval);
+    if (!Number.isInteger(interval) || interval < 1) {
+        throw invalidRecurrence('The recurrence interval is a positive number.');
     }
-    if (pattern.type === 'weekly' && (!Array.isArray(pattern.daysOfWeek) || !pattern.daysOfWeek.every((day: string) => WEEKDAYS.includes(day)))) {
-        throw badRequest('A weekly pattern lists daysOfWeek.', 'ErrorInvalidRecurrence');
+    const weekdays = (): number[] => {
+        if (!Array.isArray(pattern.daysOfWeek) || !pattern.daysOfWeek.length || !pattern.daysOfWeek.every((day: string) => WEEKDAYS.includes(day))) {
+            throw invalidRecurrence('The pattern lists daysOfWeek.');
+        }
+        return pattern.daysOfWeek.map((day: string) => WEEKDAYS.indexOf(day));
+    };
+    const ordinal = (): number => {
+        const index = INDEX[pattern.index || 'first'];
+        if (!index) {
+            throw invalidRecurrence(`Invalid recurrence index '${pattern.index}'.`);
+        }
+        return index;
+    };
+    const number = (field: string, max: number): number => {
+        const result = Number(pattern[field]);
+        if (!Number.isInteger(result) || result < 1 || result > max) {
+            throw invalidRecurrence(`The pattern needs ${field}.`);
+        }
+        return result;
+    };
+    let rule: Rule;
+    switch (pattern.type) {
+        case 'daily':
+            rule = { freq: 'DAILY', interval };
+            break;
+        case 'weekly':
+            rule = { freq: 'WEEKLY', interval, byDay: weekdays().map(day => ({ day })) };
+            break;
+        case 'absoluteMonthly':
+            rule = { freq: 'MONTHLY', interval, byMonthDay: [number('dayOfMonth', 31)] };
+            break;
+        case 'relativeMonthly': {
+            const index = ordinal();
+            rule = { freq: 'MONTHLY', interval, byDay: weekdays().map(day => ({ day, ordinal: index })) };
+            break;
+        }
+        case 'absoluteYearly':
+            rule = { freq: 'YEARLY', interval, byMonth: [number('month', 12)], byMonthDay: [number('dayOfMonth', 31)] };
+            break;
+        case 'relativeYearly': {
+            const index = ordinal();
+            rule = { freq: 'YEARLY', interval, byMonth: [number('month', 12)], byDay: weekdays().map(day => ({ day, ordinal: index })) };
+            break;
+        }
+        default:
+            throw invalidRecurrence(`Unsupported recurrence pattern '${pattern.type}'.`);
     }
-    return { pattern: { ...pattern, interval: Math.max(1, Number(pattern.interval) || 1) }, range: { ...range } };
+    switch (range.type) {
+        case 'endDate':
+            if (typeof range.endDate !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(range.endDate)) {
+                throw invalidRecurrence('An endDate range needs an endDate.');
+            }
+            rule.until = Date.parse(range.endDate + 'T23:59:59Z');
+            break;
+        case 'numbered':
+            rule.count = Number(range.numberOfOccurrences);
+            if (!Number.isInteger(rule.count) || rule.count < 1) {
+                throw invalidRecurrence('A numbered range needs numberOfOccurrences.');
+            }
+            break;
+        case 'noEnd':
+            break;
+        default:
+            throw invalidRecurrence('A recurrence range is endDate, noEnd or numbered.');
+    }
+    return seriesLines({ rule, exdates: [] });
 }
 
-interface Occurrence {
-    start: number;
-    end: number;
-    index: number;
+/** The store's recurrence lines as a Graph patternedRecurrence */
+function linesToGraph(lines: string[], start: string): Record<string, unknown> {
+    const { rule } = parseSeries(lines);
+    const begin = new Date(start);
+    const days = (rule.byDay || [{ day: begin.getUTCDay() }]).map(entry => WEEKDAYS[entry.day]);
+    const ordinal = rule.byDay?.[0]?.ordinal;
+    const index = ordinal === undefined ? 'first' : (Object.keys(INDEX).find(name => INDEX[name] === ordinal) ?? 'first');
+    const dayOfMonth = rule.byMonthDay?.[0] ?? begin.getUTCDate();
+    const month = rule.byMonth?.[0] ?? begin.getUTCMonth() + 1;
+    const relative = ordinal !== undefined;
+    const pattern: Record<string, unknown> = {
+        type: '',
+        interval: rule.interval,
+        month: 0,
+        dayOfMonth: 0,
+        daysOfWeek: [],
+        firstDayOfWeek: 'sunday',
+        index: 'first'
+    };
+    switch (rule.freq) {
+        case 'DAILY':
+            pattern.type = 'daily';
+            break;
+        case 'WEEKLY':
+            Object.assign(pattern, { type: 'weekly', daysOfWeek: days });
+            break;
+        case 'MONTHLY':
+            Object.assign(pattern, relative ? { type: 'relativeMonthly', daysOfWeek: days, index } : { type: 'absoluteMonthly', dayOfMonth });
+            break;
+        case 'YEARLY':
+            Object.assign(pattern, relative ? { type: 'relativeYearly', month, daysOfWeek: days, index } : { type: 'absoluteYearly', month, dayOfMonth });
+            break;
+    }
+    const range = {
+        type: rule.count !== undefined ? 'numbered' : rule.until !== undefined ? 'endDate' : 'noEnd',
+        startDate: start.slice(0, 10),
+        endDate: rule.until !== undefined ? new Date(rule.until).toISOString().slice(0, 10) : '0001-01-01',
+        recurrenceTimeZone: 'UTC',
+        numberOfOccurrences: rule.count ?? 0
+    };
+    return { pattern, range };
 }
 
 /** The occurrences of a series that overlap a window, in order */
 function occurrences(item: PimItem, from: number, to: number): Occurrence[] {
-    const { pattern, range } = item.data.recurrence;
-    const first = Date.parse(item.data.start);
-    const length = Date.parse(item.data.end) - first;
-    const until = range.type === 'endDate' && range.endDate ? Date.parse(range.endDate + 'T23:59:59Z') : Infinity;
-    const count = range.type === 'numbered' ? Number(range.numberOfOccurrences) || 0 : Infinity;
-    const out: Occurrence[] = [];
-    const base = new Date(first);
-    let index = 0;
-    for (let step = 0; out.length < OCCURRENCE_LIMIT && index < count; step++) {
-        let starts: number[];
-        if (pattern.type === 'daily') {
-            starts = [first + step * pattern.interval * 86400000];
-        } else if (pattern.type === 'weekly') {
-            // the week of the first occurrence, then every interval weeks, on the listed days
-            const weekStart = first - base.getUTCDay() * 86400000 + step * pattern.interval * 7 * 86400000;
-            starts = WEEKDAYS.map((day, n) => (pattern.daysOfWeek.includes(day) ? weekStart + n * 86400000 : NaN)).filter(value => value >= first);
-        } else {
-            const months = pattern.type === 'absoluteMonthly' ? step * pattern.interval : step * 12 * pattern.interval;
-            const date = new Date(first);
-            date.setUTCMonth(date.getUTCMonth() + months);
-            // a day the month does not have is skipped, as Outlook does
-            starts = date.getUTCDate() === base.getUTCDate() ? [date.getTime()] : [];
+    try {
+        return expand(parseSeries(item.data.recurrence), Date.parse(item.data.start), Date.parse(item.data.end), from, to);
+    } catch (err) {
+        if (err instanceof RecurrenceError) {
+            // a series the provider stored in a form this subset does not read is shown as its first occurrence
+            return [{ start: Date.parse(item.data.start), end: Date.parse(item.data.end), index: 0 }].filter(entry => entry.start < to && entry.end > from);
         }
-        let past = false;
-        for (const start of starts) {
-            if (start > until || index >= count) {
-                past = true;
-                break;
-            }
-            if (start < to && start + length > from) {
-                out.push({ start, end: start + length, index });
-            }
-            if (start >= to) {
-                past = true;
-            }
-            index++;
-        }
-        if (past || step > 100000) {
-            break;
-        }
+        throw err;
     }
-    return out;
 }
 
 const occurrenceId = (item: PimItem, occurrence: Occurrence) => `${item.id}_${occurrence.index.toString(16).padStart(4, '0')}`;
@@ -594,7 +661,7 @@ class PimGraph {
             start: graphTime(start),
             end: graphTime(end),
             location: { displayName: data.location || '', locationType: 'default' },
-            recurrence: series && !occurrence ? data.recurrence : null,
+            recurrence: series && !occurrence ? linesToGraph(data.recurrence, data.start) : null,
             attendees: (data.attendees || []).map((entry: any) => ({
                 type: entry.role,
                 status: { response: entry.response || 'none', time: '0001-01-01T00:00:00Z' },
