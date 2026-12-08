@@ -27,6 +27,12 @@ export const MICROSOFT_SCOPES: Record<string, string> = Object.fromEntries(
         'Mail.Send',
         'User.Read',
         'MailboxSettings.Read',
+        'Calendars.Read',
+        'Calendars.ReadWrite',
+        'Contacts.Read',
+        'Contacts.ReadWrite',
+        'Tasks.Read',
+        'Tasks.ReadWrite',
         'IMAP.AccessAsUser.All',
         'SMTP.Send',
         '.default'
