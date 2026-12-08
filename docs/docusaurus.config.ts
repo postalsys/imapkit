@@ -27,6 +27,16 @@ const config: Config = {
     },
     themes: ['@docusaurus/theme-mermaid'],
 
+    plugins: [
+        [
+            '@docusaurus/plugin-client-redirects',
+            {
+                // pages that moved, so old links keep working
+                redirects: [{ from: '/docs/apps/desktop-windows', to: '/docs/apps/desktop' }]
+            }
+        ]
+    ],
+
     i18n: {
         defaultLocale: 'en',
         locales: ['en']

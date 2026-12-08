@@ -13,7 +13,7 @@ const sidebars: SidebarsConfig = {
             type: 'category',
             label: 'Apps',
             collapsed: false,
-            items: ['apps/overview', 'apps/desktop-windows']
+            items: ['apps/overview', 'apps/desktop']
         },
         {
             type: 'category',
