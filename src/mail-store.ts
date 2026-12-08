@@ -46,6 +46,20 @@ class MailStore {
         this.sessions = new Set();
         this.stats = new Stats();
     }
+
+    /**
+     * Counts the messages in the mailboxes of the store
+     *
+     * @return {Number} messages
+     */
+    messageCount(): number {
+        let count = 0;
+        for (const path in this.folderCache) {
+            const messages = this.folderCache[path].messages;
+            count += messages ? messages.length : 0;
+        }
+        return count;
+    }
 }
 
 /**

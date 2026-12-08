@@ -38,7 +38,9 @@ and show real responses. `{path}` is a mailbox [storage name, URL encoded](./ove
 | `GET`    | `/v1/users`                             | `listUsers()`                                                          | 200      |
 | `POST`   | `/v1/users`                             | `addUser()`                                                            | 201      |
 | `PUT`    | `/v1/users/{name}`                      | `updateUser()`                                                         | 200      |
+| `DELETE` | `/v1/users`                             | `deleteUsers()`                                                        | 200      |
 | `DELETE` | `/v1/users/{name}`                      | `deleteUser()`                                                         | 200      |
+| `POST`   | `/v1/users/{name}/rename`               | `renameUser()`                                                         | 200      |
 | `GET`    | `/v1/mailboxes`                         | `listMailboxes()`                                                      | 200      |
 | `POST`   | `/v1/mailboxes`                         | `createMailbox()`                                                      | 201      |
 | `GET`    | `/v1/mailboxes/{path}`                  | `getMailbox()`                                                         | 200      |
@@ -99,7 +101,7 @@ The routes without the prefix work on a server where every user is on one mailbo
 
 ### GET /v1/accounts
 
-The accounts, one per mailbox tree, by the user that owns it: `[{ "user": "alice", "members": ["carol"], "built": true, "sessions": 2 }]`. `members` are the other users of a shared group, `built` is false until the account is first used.
+The accounts, one per mailbox tree, by the user that owns it: `[{ "user": "alice", "members": ["carol"], "built": true, "sessions": 2, "messages": 14 }]`. `members` are the other users of a shared group, `built` is false until the account is first used, `messages` counts the messages in its mailboxes and is `null` until it is built (listing builds nothing).
 
 ### GET /v1/stats and /v1/accounts/\{user\}/stats
 
@@ -183,7 +185,7 @@ curl http://127.0.0.1:8143/v1/users
 
 ### POST /v1/users
 
-Body: `{ "name": "...", "password": "...", "xoauth2": { "accessToken": "..." }, "store": "owner" }`, `store` is optional (a [shared group](../guides/accounts.md#shared-groups)). Adds a user, answers `201` with `{ name }`, or `409 ALREADYEXISTS`.
+Body: `{ "name": "...", "password": "...", "xoauth2": { "accessToken": "..." }, "store": "owner", "storage": {...} }`, `store` is optional (a [shared group](../guides/accounts.md#shared-groups)), and so is `storage`, the first mailboxes and messages of the user in the shape of the `storage` option. Adds a user, answers `201` with `{ name }`, `409 ALREADYEXISTS`, or `400 INVALID` for a broken `storage`.
 
 ```bash
 curl -X POST http://127.0.0.1:8143/v1/users -H 'Content-Type: application/json' -d '{"name": "alice", "password": "secret"}'
@@ -208,6 +210,24 @@ curl -X DELETE http://127.0.0.1:8143/v1/users/alice -H 'Content-Type: applicatio
 # {"deleted":true}
 curl -X DELETE http://127.0.0.1:8143/v1/users/alice
 # {"error":{"code":"NONEXISTENT","message":"User \"alice\" does not exist"}}
+```
+
+### DELETE /v1/users
+
+Body: `{ "names": ["..."], "disconnect": false }`, `disconnect` is optional. Deletes the users in one call, see [`deleteUsers()`](../control-api/users-and-sessions.md#deleteusersnames-options): all of them or none, `404 NONEXISTENT` for an unknown user, `409 CANNOT` for the owner of a group with a member that stays. Answers `{ deleted, sessions }`, the deleted names and the number of disconnected sessions.
+
+```bash
+curl -X DELETE http://127.0.0.1:8143/v1/users -H 'Content-Type: application/json' -d '{"names": ["alice", "bob"]}'
+# {"deleted":["alice","bob"],"sessions":0}
+```
+
+### POST /v1/users/\{name\}/rename
+
+Body: `{ "newName": "...", "disconnect": false }`, `disconnect` is optional. Renames a user with its mailbox tree and disconnects its sessions, see [`renameUser()`](../control-api/users-and-sessions.md#renameusername-newname-options). Answers `{ name, sessions }`, `404 NONEXISTENT` for an unknown user, `409 ALREADYEXISTS` for a new name that is taken.
+
+```bash
+curl -X POST http://127.0.0.1:8143/v1/users/alice/rename -H 'Content-Type: application/json' -d '{"newName": "alicia"}'
+# {"name":"alicia","sessions":0}
 ```
 
 ## Mailboxes

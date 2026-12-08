@@ -26,7 +26,7 @@ server.control.listUsers();
 ### addUser(name, options)
 
 ```typescript
-addUser(name: string, options: { password?: string; xoauth2?: { accessToken: string }; store?: string }): void
+addUser(name: string, options: { password?: string; xoauth2?: { accessToken: string }; store?: string; storage?: object }): void
 ```
 
 | Parameter                     | Description                                                                                                                        |
@@ -37,14 +37,16 @@ addUser(name: string, options: { password?: string; xoauth2?: { accessToken: str
 | `options.displayName`         | display name, the `name` claim of the [OAuth provider](../guides/oauth.md)                                                         |
 | `options.oauth.consent`       | consent policy of sign-ins that name the user in `login_hint`, see [Choosing the outcome](../guides/oauth.md#choosing-the-outcome) |
 | `options.store`               | the user whose mailbox tree the user shares (a [shared group](../guides/accounts.md#shared-groups)), a tree of its own if not set  |
+| `options.storage`             | the first mailboxes and messages of the user's tree, in the shape of the `storage` option, instead of a copy of that option        |
 
-**Errors:** `INVALID` for an empty name, a password that is not a string, an `xoauth2` without an `accessToken` string, a `displayName` that is not a string, an unknown consent policy or a `store` that names no user or a member of another group, `ALREADYEXISTS` for an existing user.
+**Errors:** `INVALID` for an empty name, a password that is not a string, an `xoauth2` without an `accessToken` string, a `displayName` that is not a string, an unknown consent policy, a `store` that names no user or a member of another group, a `storage` that the [storage check](../guides/storage.md#validation) refuses, or both `store` and `storage`, `ALREADYEXISTS` for an existing user.
 
 ```javascript
 server.control.addUser('alice', { password: 'secret' });
 server.control.addUser('bob', { password: 'pw', xoauth2: { accessToken: 'tok' } });
+server.control.addUser('carol', { password: 'pw', storage: { INBOX: { messages: ['Subject: hi\r\n\r\nHello'] }, '': { folders: { Archive: {} } } } });
 server.control.listUsers();
-// [ { name: 'alice', xoauth2: false, store: 'alice' }, { name: 'bob', xoauth2: true, store: 'bob' }, { name: 'testuser', xoauth2: true, store: 'testuser' } ]
+// [ { name: 'alice', xoauth2: false, store: 'alice' }, { name: 'bob', xoauth2: true, store: 'bob' }, { name: 'carol', xoauth2: false, store: 'carol' }, { name: 'testuser', xoauth2: true, store: 'testuser' } ]
 ```
 
 ### updateUser(name, options)
@@ -67,15 +69,45 @@ Deletes a user. Its sessions are disconnected with `* BYE User was deleted`, unl
 
 **Errors:** `NONEXISTENT` for an unknown user, `CANNOT` for the owner of a group that has members (move or delete them first).
 
+### deleteUsers(names, options)
+
+```typescript
+deleteUsers(names: string[], options?: { disconnect?: boolean }): { deleted: string[]; sessions: number }
+```
+
+Deletes many users in one call, with the rules of `deleteUser()`, in one pass over the users and the sessions, so deleting thousands of users takes milliseconds. The owner of a group can go when its members are in the same call. Either every user is deleted or none. Returns the deleted names (a repeated name counts once) and the number of sessions disconnected with `* BYE User was deleted` (0 with `disconnect: false`).
+
+**Errors:** `INVALID` when `names` is not a list, `NONEXISTENT` for an unknown user, `CANNOT` for the owner of a group with a member that is not in the list.
+
+```javascript
+server.control.deleteUsers(['alice', 'carol']);
+// { deleted: [ 'alice', 'carol' ], sessions: 1 }
+```
+
+### renameUser(name, newName, options)
+
+```typescript
+renameUser(name: string, newName: string, options?: { disconnect?: boolean }): { name: string; sessions: number }
+```
+
+Renames a user. Its mailbox tree goes with it, members of its shared group follow it to the new name. Its sessions are disconnected with `* BYE User was renamed`, unless `disconnect` is `false`: then they stay logged in, as the new name. ACL entries and OAuth tokens that name the old user name stay as they are. Returns the new name and the number of sessions disconnected.
+
+**Errors:** `NONEXISTENT` for an unknown user, `INVALID` for a new name that is not a non-empty string, `ALREADYEXISTS` for a new name that is taken.
+
+```javascript
+server.control.renameUser('alice', 'alicia');
+// { name: 'alicia', sessions: 0 }
+```
+
 ## Accounts
 
 ### listAccounts()
 
 ```typescript
-listAccounts(): { user: string; members: string[]; built: boolean; sessions: number }[]
+listAccounts(): { user: string; members: string[]; built: boolean; sessions: number; messages: number | null }[]
 ```
 
-Lists the accounts, one per mailbox tree, ordered by the user that owns it. `members` are the other users of a shared group, `built` is false until the account is first used, `sessions` counts the sessions logged in to it.
+Lists the accounts, one per mailbox tree, ordered by the user that owns it. `members` are the other users of a shared group, `built` is false until the account is first used, `sessions` counts the sessions logged in to it, `messages` the messages in all its mailboxes, `null` for an account that is not built yet (listing builds nothing).
 
 ### account(user)
 
