@@ -108,6 +108,20 @@ type UserOptions = Pick<UserData, 'password' | 'xoauth2' | 'displayName' | 'oaut
     store?: string | null | undefined;
 };
 
+/** An account as `listAccounts()` describes it */
+interface AccountInfo {
+    /** the user that owns the store */
+    user: string;
+    /** the other users of the store */
+    members: string[];
+    /** false until the store is first used */
+    built: boolean;
+    /** sessions logged in to the store */
+    sessions: number;
+    /** messages in the mailboxes of the store, null when the store is not built yet */
+    messages: number | null;
+}
+
 /** What a REST route handler gets, see src/rest.ts */
 interface RouteRequest {
     params: Record<string, string>;
@@ -772,10 +786,11 @@ class Control {
     /**
      * Lists the accounts: every mail store, by the user that owns it, with the users that share it
      *
-     * @return {Array} `{ user, members, built, sessions }` ordered by owner: `members` are the other users of the store,
-     *   `built` is false until the store is first used, `sessions` counts the sessions logged in to it
+     * @return {Array} `{ user, members, built, sessions, messages }` ordered by owner: `members` are the other users of
+     *   the store, `built` is false until the store is first used, `sessions` counts the sessions logged in to it,
+     *   `messages` the messages in its mailboxes (null for a store that is not built, listing does not build it)
      */
-    listAccounts(): { user: string; members: string[]; built: boolean; sessions: number }[] {
+    listAccounts(): AccountInfo[] {
         const members = new Map<string, string[]>();
         for (const name of Object.keys(this.server.users)) {
             const owner = this.server.storeOwner(name) || name;
@@ -787,7 +802,13 @@ class Control {
         }
         return [...members.keys()].sort().map(user => {
             const store = this.server.stores.get(user);
-            return { user, members: (members.get(user) as string[]).sort(), built: !!store, sessions: store ? store.sessions.size : 0 };
+            return {
+                user,
+                members: (members.get(user) as string[]).sort(),
+                built: !!store,
+                sessions: store ? store.sessions.size : 0,
+                messages: store ? store.messageCount() : null
+            };
         });
     }
 
@@ -855,18 +876,62 @@ class Control {
      * Adds a user
      *
      * @param {String} name User name
-     * @param {Object} options `{ password, xoauth2: { accessToken }, displayName, oauth: { consent }, store }`, `store`
-     *   puts the user on the mail store of another user (a shared group)
+     * @param {Object} options `{ password, xoauth2: { accessToken }, displayName, oauth: { consent }, store, storage }`,
+     *   `store` puts the user on the mail store of another user (a shared group), `storage` gives the store of the user
+     *   its first mailboxes and messages (the shape of the `storage` option) instead of the `storage` option
      */
-    addUser(name: string, options: UserOptions): void {
-        if (typeof name !== 'string' || !name) {
-            throw new ImapKitError('User name must be a non-empty string', 'INVALID');
+    addUser(name: string, options: UserOptions & { storage?: UserData['storage'] }): void {
+        this.checkNewName(name);
+        const storage = options && options.storage;
+        // userData() refuses store with storage before the storage is copied
+        const user = this.userData(storage === undefined ? {} : { storage }, options, name);
+        if (storage !== undefined) {
+            try {
+                user.storage = this.server.prepareStorage(storage);
+            } catch (err) {
+                throw new ImapKitError('storage: ' + (err as Error).message, 'INVALID');
+            }
         }
-        if (Object.hasOwn(this.server.users, name)) {
-            throw new ImapKitError('User ' + JSON.stringify(name) + ' already exists', 'ALREADYEXISTS');
-        }
-        this.server.users[name] = this.userData({}, options, name);
+        this.server.users[name] = user;
         this.server.usersChanged();
+    }
+
+    /**
+     * Renames a user. The mail store goes with it, so do the members of its shared group. Sessions of the user are
+     * disconnected with BYE unless `disconnect` is false, then they stay logged in as the new name. ACL entries and
+     * OAuth tokens that name the old user name are left as they are
+     *
+     * @param {String} name User name
+     * @param {String} newName New user name
+     * @param {Object} [options] `{ disconnect }`
+     * @return {Object} `{ name, sessions }`: the new name and how many sessions were disconnected
+     */
+    renameUser(name: string, newName: string, options: { disconnect?: boolean | undefined } = {}): { name: string; sessions: number } {
+        const user = this.requireUser(name);
+        this.checkNewName(newName);
+        const users = this.server.users;
+        delete users[name];
+        users[newName] = user;
+        for (const member of this.server.storeMembers(name)) {
+            users[member].store = newName;
+        }
+        const store = this.server.stores.get(name);
+        this.server.stores.delete(name);
+        if (store) {
+            store.user = newName;
+            this.server.stores.set(newName, store);
+        }
+        this.server.usersChanged();
+        const disconnect = options.disconnect !== false;
+        const sessions = this.findSessions({ user: name });
+        for (const connection of sessions) {
+            if (disconnect) {
+                connection.bye('User was renamed', 'USER RENAMED');
+            } else {
+                connection.username = newName;
+            }
+        }
+        return { name: newName, sessions: disconnect ? sessions.length : 0 };
     }
 
     /**
@@ -888,17 +953,61 @@ class Control {
      * @param {Object} [options] `{ disconnect }`
      */
     deleteUser(name: string, options: { disconnect?: boolean | undefined } = {}): void {
-        this.requireUser(name);
-        const members = this.server.storeMembers(name);
-        if (members.length) {
-            throw new ImapKitError('User ' + JSON.stringify(name) + ' owns the store of ' + members.join(', ') + ', move them first', 'CANNOT');
+        this.deleteUsers([name], options);
+    }
+
+    /**
+     * Deletes users, like deleteUser() for each of them but in one pass over the users and the sessions. Nothing is
+     * deleted if a name is unknown or a user owns the store of a user that stays
+     *
+     * @param {Array} names User names, a name may repeat
+     * @param {Object} [options] `{ disconnect }`
+     * @return {Object} `{ deleted, sessions }`: the deleted user names and how many sessions were disconnected
+     */
+    deleteUsers(names: string[], options: { disconnect?: boolean | undefined } = {}): { deleted: string[]; sessions: number } {
+        if (!Array.isArray(names)) {
+            throw new ImapKitError('names must be a list of user names', 'INVALID');
         }
-        delete this.server.users[name];
-        // the store of the user goes away with it, a member leaves the store of its group as it is
-        this.server.stores.delete(name);
+        const deleted = new Set<string>();
+        for (const name of names) {
+            this.requireUser(name);
+            deleted.add(name);
+        }
+        const users = this.server.users;
+        const kept = Object.keys(users).find(name => !deleted.has(name) && typeof users[name].store === 'string' && deleted.has(users[name].store));
+        if (kept !== undefined) {
+            throw new ImapKitError('User ' + JSON.stringify(users[kept].store) + ' owns the store of ' + kept + ', move or delete it too', 'CANNOT');
+        }
+        for (const name of deleted) {
+            delete users[name];
+            // the store of the user goes away with it, a member leaves the store of its group as it is
+            this.server.stores.delete(name);
+        }
         this.server.usersChanged();
+        let sessions = 0;
         if (options.disconnect !== false) {
-            this.findSessions({ user: name }).forEach(connection => connection.bye('User was deleted', 'USER DELETED'));
+            for (const connection of this.server.connections) {
+                if (connection.isOpen() && typeof connection.username === 'string' && deleted.has(connection.username)) {
+                    connection.bye('User was deleted', 'USER DELETED');
+                    sessions++;
+                }
+            }
+        }
+        return { deleted: [...deleted], sessions };
+    }
+
+    /**
+     * Checks the name of a new user
+     *
+     * @param {*} name User name
+     * @throws {ImapKitError} INVALID for a name that is not a non-empty string, ALREADYEXISTS for a user that exists
+     */
+    checkNewName(name: unknown): void {
+        if (typeof name !== 'string' || !name) {
+            throw new ImapKitError('User name must be a non-empty string', 'INVALID');
+        }
+        if (Object.hasOwn(this.server.users, name)) {
+            throw new ImapKitError('User ' + JSON.stringify(name) + ' already exists', 'ALREADYEXISTS');
         }
     }
 
@@ -1035,4 +1144,4 @@ class Control {
 }
 
 export { Control, ImapKitError, checkUserOAuth };
-export type { MailboxInfo, MessageInfo, SessionInfo, NewMessage, UserOptions, SessionFilter, ControlRoute, RouteRequest };
+export type { AccountInfo, MailboxInfo, MessageInfo, SessionInfo, NewMessage, UserOptions, SessionFilter, ControlRoute, RouteRequest };

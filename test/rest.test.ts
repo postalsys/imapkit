@@ -366,9 +366,48 @@ describe('REST API with several accounts', () => {
 
     it('lists the accounts', async () => {
         assert.deepStrictEqual((await call('GET', '/v1/accounts')).body, [
-            { user: 'alice', members: ['carol'], built: false, sessions: 0 },
-            { user: 'bob', members: [], built: false, sessions: 0 }
+            { user: 'alice', members: ['carol'], built: false, sessions: 0, messages: null },
+            { user: 'bob', members: [], built: false, sessions: 0, messages: null }
         ]);
+        await call('GET', '/v1/accounts/bob/mailboxes');
+        assert.strictEqual((await call('GET', '/v1/accounts')).body[1].messages, 2);
+    });
+
+    it('adds users with storage, renames and deletes them in bulk', async () => {
+        const added = await call('POST', '/v1/users', { name: 'dave', password: 'd', storage: { INBOX: {}, '': { folders: { Own: {} } } } });
+        assert.strictEqual(added.status, 201);
+        const paths = (await call('GET', '/v1/accounts/dave/mailboxes')).body.map((mailbox: { path: string }) => mailbox.path);
+        assert.deepStrictEqual(paths, ['INBOX', 'Own']);
+        assert.strictEqual((await call('POST', '/v1/users', { name: 'erin', storage: { INBOX: { mesages: [] } } })).status, 400);
+
+        const port = (server.address() as AddressInfo).port;
+        const session = await new Promise<Session>(resolve => openSession(port, resolve));
+        assert.match(await new Promise<string>(resolve => session.run('A1 LOGIN alice a', resolve)), /^A1 OK/m);
+        const closed = new Promise<string>(resolve => session.whenClosed(resolve));
+        assert.deepStrictEqual((await call('POST', '/v1/users/alice/rename', { newName: 'alicia' })).body, { name: 'alicia', sessions: 1 });
+        assert.match(await closed, /^\* BYE /m);
+        assert.strictEqual((await call('POST', '/v1/users/alice/rename', { newName: 'x' })).status, 404);
+        assert.strictEqual((await call('POST', '/v1/users/bob/rename', { newName: 'alicia' })).status, 409);
+        assert.strictEqual((await call('POST', '/v1/users/bob/rename', {})).status, 400);
+        assert.deepStrictEqual(
+            (await call('GET', '/v1/accounts')).body.map((account: { user: string; members: string[] }) => [account.user, account.members]),
+            [
+                ['alicia', ['carol']],
+                ['bob', []],
+                ['dave', []]
+            ]
+        );
+
+        assert.strictEqual((await call('DELETE', '/v1/users', { names: ['alicia'] })).status, 409);
+        assert.strictEqual((await call('DELETE', '/v1/users', {})).status, 400);
+        assert.deepStrictEqual((await call('DELETE', '/v1/users', { names: ['alicia', 'carol', 'dave'] })).body, {
+            deleted: ['alicia', 'carol', 'dave'],
+            sessions: 0
+        });
+        assert.deepStrictEqual(
+            (await call('GET', '/v1/users')).body.map((user: { name: string }) => user.name),
+            ['bob']
+        );
     });
 
     it('serves the mailboxes, messages and plugin data of one account', async () => {
@@ -405,5 +444,8 @@ describe('REST API with several accounts', () => {
         assert.ok(paths.includes('/v1/accounts/{user}/mailboxes/{path}/messages'));
         assert.ok(paths.includes('/v1/accounts/{user}/quota'));
         assert.ok(!paths.includes('/v1/accounts/{user}/sessions'));
+        const doc = (await call('GET', '/v1/openapi.json')).body;
+        assert.ok(doc.paths['/v1/users'].delete);
+        assert.ok(doc.paths['/v1/users/{name}/rename'].post);
     });
 });

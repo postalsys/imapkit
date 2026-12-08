@@ -311,11 +311,32 @@ function getRoutes(server: IMAPServer, streams: Set<http.ServerResponse> = new S
             method: 'POST',
             path: '/v1/users',
             scope: 'server',
-            summary: 'Adds a user ({ name, password, xoauth2, displayName, oauth })',
+            summary: 'Adds a user ({ name, password, xoauth2, displayName, oauth, store, storage }), storage gives it its first mailboxes',
             handler: ({ body }) => {
-                control.addUser(body.name, { password: body.password, xoauth2: body.xoauth2, displayName: body.displayName, oauth: body.oauth });
+                control.addUser(body.name, {
+                    password: body.password,
+                    xoauth2: body.xoauth2,
+                    displayName: body.displayName,
+                    oauth: body.oauth,
+                    store: body.store,
+                    storage: body.storage
+                });
                 return { status: 201, body: { name: body.name } };
             }
+        },
+        {
+            method: 'DELETE',
+            path: '/v1/users',
+            scope: 'server',
+            summary: 'Deletes users ({ names, disconnect }) and disconnects their sessions, returns { deleted, sessions }',
+            handler: ({ body }) => control.deleteUsers(body.names, { disconnect: body.disconnect })
+        },
+        {
+            method: 'POST',
+            path: '/v1/users/{name}/rename',
+            scope: 'server',
+            summary: 'Renames a user ({ newName, disconnect }) with its mail store and disconnects its sessions, returns { name, sessions }',
+            handler: ({ params, body }) => control.renameUser(params.name, body.newName, { disconnect: body.disconnect })
         },
         {
             method: 'PUT',

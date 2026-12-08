@@ -301,3 +301,167 @@ describe('Plugin data per account', () => {
         assert.match(await alice.cmd('GETACL INBOX'), /^\* ACL INBOX alice lrswipkxteacd carol lr\r$/m);
     });
 });
+
+describe('Account management', () => {
+    const ctx = setupServer(() => ({ plugins: ['IDLE', 'LITERAL+'], users: users(), storage: storage() }));
+    const open = useSessions(ctx);
+    const closed = (session: any) => new Promise<string>(resolve => session.session.whenClosed(resolve));
+
+    it('renames a user with its store and its group', async () => {
+        const control = ctx.server.control;
+        control.account('alice').createMailbox('Kept');
+        const store = ctx.server.getStore('alice');
+        const alice = await open('INBOX', false, ALICE);
+        const carol = await open('INBOX', false, CAROL);
+        const bob = await open('INBOX', false, BOB);
+        const aliceClosed = closed(alice);
+        assert.deepStrictEqual(control.renameUser('alice', 'alicia'), { name: 'alicia', sessions: 1 });
+        assert.match(await aliceClosed, /^\* BYE \S* ?User was renamed\r$/m);
+        // the store moved to the new name, carol follows it and stays logged in, bob is untouched
+        assert.strictEqual(ctx.server.getStore('alicia'), store);
+        assert.strictEqual(store.user, 'alicia');
+        assert.strictEqual(ctx.server.stores.has('alice'), false);
+        assert.strictEqual(ctx.server.users.carol.store, 'alicia');
+        assert.match(await carol.cmd('NOOP'), /^T\d+ OK/m);
+        assert.match(await bob.cmd('NOOP'), /^T\d+ OK/m);
+        assert.deepStrictEqual(
+            control.listAccounts().map(account => [account.user, account.members]),
+            [
+                ['alicia', ['carol']],
+                ['bob', []]
+            ]
+        );
+        const again = await open(undefined, false, ['alicia', 'a']);
+        assert.match(await again.cmd('LIST "" Kept'), /^\* LIST .* "?Kept"?\r$/m);
+        const old = await open(undefined, false, null);
+        assert.match(await old.cmd('LOGIN alice a'), /^T\d+ NO/m);
+    });
+
+    it('keeps the sessions of a renamed user on request', async () => {
+        const bob = await open('INBOX', false, BOB);
+        assert.deepStrictEqual(ctx.server.control.renameUser('bob', 'robert', { disconnect: false }), { name: 'robert', sessions: 0 });
+        assert.match(await bob.cmd('NOOP'), /^T\d+ OK/m);
+        assert.deepStrictEqual(
+            ctx.server.control.sessions().map(session => [session.user, session.store]),
+            [['robert', 'robert']]
+        );
+    });
+
+    it('refuses invalid renames', () => {
+        const control = ctx.server.control;
+        throwsCode(() => control.renameUser('nobody', 'x'), 'NONEXISTENT');
+        throwsCode(() => control.renameUser('alice', 'bob'), 'ALREADYEXISTS');
+        throwsCode(() => control.renameUser('alice', 'alice'), 'ALREADYEXISTS');
+        throwsCode(() => control.renameUser('alice', ''), 'INVALID');
+        throwsCode(() => control.renameUser('alice', 5 as unknown as string), 'INVALID');
+        assert.ok(ctx.server.users.alice);
+    });
+
+    it('renames a member of a group and a user without a built store', () => {
+        const control = ctx.server.control;
+        control.renameUser('carol', 'caroline');
+        assert.strictEqual(ctx.server.users.caroline.store, 'alice');
+        control.renameUser('bob', 'robert');
+        assert.strictEqual(ctx.server.stores.size, 0);
+        assert.deepStrictEqual(
+            control.listAccounts().map(account => [account.user, account.members, account.built]),
+            [
+                ['alice', ['caroline'], false],
+                ['robert', [], false]
+            ]
+        );
+    });
+
+    it('adds a user with mailboxes of its own', async () => {
+        const control = ctx.server.control;
+        control.addUser('dave', { password: 'd', storage: { INBOX: { messages: [message(1), message(2), message(3)] }, '': { folders: { Own: {} } } } });
+        assert.strictEqual(ctx.server.stores.has('dave'), false);
+        const dave = await open('INBOX', false, ['dave', 'd']);
+        assert.match(await dave.cmd('LIST "" *'), /^\* LIST .* "?Own"?\r$/m);
+        assert.match(await dave.cmd('STATUS INBOX (MESSAGES)'), /\(MESSAGES 3\)/);
+        // the others keep the storage option
+        assert.deepStrictEqual(Object.keys(ctx.server.getStore('bob').folderCache).sort(), ['Archive', 'INBOX']);
+        throwsCode(() => control.addUser('erin', { password: 'e', storage: { INBOX: { mesages: [] } } as any }), 'INVALID');
+        assert.throws(
+            () => control.addUser('erin', { storage: { INBOX: { mesages: [] } } as any }),
+            /storage: Invalid storage at "INBOX": unknown key "mesages"/
+        );
+        throwsCode(() => control.addUser('erin', { password: 'e', store: 'bob', storage: {} }), 'INVALID');
+        assert.strictEqual(ctx.server.users.erin, undefined);
+    });
+
+    it('counts the messages of built stores', async () => {
+        const control = ctx.server.control;
+        const counts = () => control.listAccounts().map(account => [account.user, account.built, account.messages]);
+        assert.deepStrictEqual(counts(), [
+            ['alice', false, null],
+            ['bob', false, null]
+        ]);
+        // listing builds nothing
+        assert.strictEqual(ctx.server.stores.size, 0);
+        control.account('alice').addMessage('Archive', { raw: message(5) });
+        assert.deepStrictEqual(counts(), [
+            ['alice', true, 3],
+            ['bob', false, null]
+        ]);
+    });
+
+    it('deletes many users at once', async () => {
+        const control = ctx.server.control;
+        control.addUser('dave', { password: 'd' });
+        const alice = await open('INBOX', false, ALICE);
+        const carol = await open('INBOX', false, CAROL);
+        const bob = await open('INBOX', false, BOB);
+        const dave = await open(undefined, false, ['dave', 'd']);
+        // alice owns the store of carol, who stays
+        throwsCode(() => control.deleteUsers(['alice', 'bob']), 'CANNOT');
+        throwsCode(() => control.deleteUsers(['bob', 'nobody']), 'NONEXISTENT');
+        throwsCode(() => control.deleteUsers('bob' as unknown as string[]), 'INVALID');
+        assert.ok(ctx.server.users.bob);
+        const aliceClosed = closed(alice);
+        const carolClosed = closed(carol);
+        assert.deepStrictEqual(control.deleteUsers(['alice', 'carol', 'alice']), { deleted: ['alice', 'carol'], sessions: 2 });
+        assert.match(await aliceClosed, /^\* BYE .*User was deleted\r$/m);
+        assert.match(await carolClosed, /^\* BYE .*User was deleted\r$/m);
+        assert.strictEqual(ctx.server.stores.has('alice'), false);
+        assert.match(await bob.cmd('NOOP'), /^T\d+ OK/m);
+        assert.deepStrictEqual(control.deleteUsers(['bob', 'dave'], { disconnect: false }), { deleted: ['bob', 'dave'], sessions: 0 });
+        assert.match(await dave.cmd('NOOP'), /^T\d+ OK/m);
+        assert.deepStrictEqual(Object.keys(ctx.server.users), []);
+        assert.deepStrictEqual(control.deleteUsers([]), { deleted: [], sessions: 0 });
+    });
+
+    it('deletes 10,000 users in linear time', async () => {
+        const control = ctx.server.control;
+        const names: string[] = [];
+        for (let i = 0; i < 10000; i++) {
+            const name = 'user' + i;
+            // every tenth user is on the store of the user before it, deleted in the same call
+            control.addUser(name, i % 10 === 9 ? { password: 'p', store: 'user' + (i - 1) } : { password: 'p' });
+            names.push(name);
+        }
+        control.account('user0').createMailbox('Built');
+        const sessions = await Promise.all([0, 9, 500].map(i => open('INBOX', false, ['user' + i, 'p'])));
+        const done = sessions.map(closed);
+        // a naive implementation scans every user for each deleted one, this one lists the users once
+        let scans = 0;
+        const users = ctx.server.users;
+        ctx.server.users = new Proxy(users, {
+            ownKeys: target => {
+                scans++;
+                return Reflect.ownKeys(target);
+            }
+        });
+        const started = performance.now();
+        const result = control.deleteUsers(names);
+        const elapsed = performance.now() - started;
+        ctx.server.users = users;
+        assert.strictEqual(result.deleted.length, 10000);
+        assert.strictEqual(result.sessions, 3);
+        assert.ok(scans <= 1, 'users listed ' + scans + ' times');
+        assert.ok(elapsed < 2000, 'took ' + elapsed + ' ms');
+        assert.strictEqual(ctx.server.stores.has('user0'), false);
+        await Promise.all(done);
+        assert.deepStrictEqual(Object.keys(users).sort(), ['alice', 'bob', 'carol']);
+    });
+});

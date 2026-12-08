@@ -108,7 +108,7 @@ alice.snapshot(); // the storage of alice, in the shape of the storage option
 
 On a server with several accounts the mailbox and message operations need it. Without it they throw an `ImapKitError` with code `INVALID`. On a server where every user is on one store, `server.control.addMessage(...)` works as before.
 
-`server.control.listAccounts()` lists the stores: `[{ user, members, built, sessions }]`, one entry per owner, with the users of its group in `members`. `addUser()` and `updateUser()` take `store` (`null` gives the user a store of its own again, from its next login on), and `deleteUser()` refuses to delete the owner of a group that has members.
+`server.control.listAccounts()` lists the stores: `[{ user, members, built, sessions, messages }]`, one entry per owner, with the users of its group in `members` and the number of messages of a built store in `messages` (`null` for a store that is not built, listing builds nothing). `addUser()` and `updateUser()` take `store` (`null` gives the user a store of its own again, from its next login on), `addUser()` also takes `storage`, the first mailboxes of the new user, and `deleteUser()` refuses to delete the owner of a group that has members. `renameUser(name, newName)` moves the store and the group to the new name, `deleteUsers(names)` deletes many users in one pass (a group goes when its owner and members are in the same call).
 
 `control.reset()` drops every store, the next login builds a fresh copy.
 

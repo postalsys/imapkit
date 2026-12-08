@@ -948,6 +948,18 @@ class IMAPServer extends Stream {
     }
 
     /**
+     * Checks a storage object in the shape of the `storage` option and copies it like that option, for the storage
+     * of a user added at runtime (control.addUser)
+     *
+     * @param {Object} storage Storage
+     * @return {Object} the copy
+     * @throws {Error} "Invalid storage at <path>: <problem>"
+     */
+    prepareStorage(storage: Record<string, StorageNamespace>): Record<string, StorageNamespace> {
+        return prepareStorage(storage);
+    }
+
+    /**
      * Returns a user account
      *
      * @param {String} username User name
