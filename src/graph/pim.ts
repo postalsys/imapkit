@@ -11,6 +11,7 @@
  */
 
 import { PimStore, type PimItem } from '../pim/store.js';
+import { isUtc, wallToInstant } from '../pim/time.js';
 import { RecurrenceError, expand, parseSeries, seriesLines, type Occurrence, type Rule } from '../pim/recurrence.js';
 import type { IMAPServer } from '../server.js';
 import { select } from './resource.js';
@@ -52,22 +53,6 @@ type PimAnswer = Answer;
 /** A Graph dateTimeTimeZone, written in UTC */
 const graphTime = (iso: string) => ({ dateTime: iso.replace(/\.\d{3}Z$/, '').replace(/Z$/, '') + '.0000000', timeZone: 'UTC' });
 
-/** The offset of a zone at an instant, in milliseconds */
-function zoneOffset(instant: number, zone: string): number {
-    const parts = new Intl.DateTimeFormat('en-US', {
-        timeZone: zone,
-        hourCycle: 'h23',
-        year: 'numeric',
-        month: '2-digit',
-        day: '2-digit',
-        hour: '2-digit',
-        minute: '2-digit',
-        second: '2-digit'
-    }).formatToParts(new Date(instant));
-    const get = (type: string) => Number(parts.find(part => part.type === type)?.value);
-    return Date.UTC(get('year'), get('month') - 1, get('day'), get('hour'), get('minute'), get('second')) - Math.floor(instant / 1000) * 1000;
-}
-
 /** A Graph dateTimeTimeZone as an ISO instant: a wall time in the named zone (IANA names and UTC) */
 function readTime(value: unknown, field: string): { iso: string; zone: string } {
     const entry = value as { dateTime?: unknown; timeZone?: unknown } | null;
@@ -75,22 +60,14 @@ function readTime(value: unknown, field: string): { iso: string; zone: string } 
         throw badRequest(`${field} needs a dateTime like 2024-01-01T09:00:00 and a timeZone.`, 'ErrorInvalidRequest');
     }
     const zone = typeof entry.timeZone === 'string' && entry.timeZone ? entry.timeZone : 'UTC';
-    const wall = Date.parse(entry.dateTime.slice(0, 19) + 'Z');
-    if (/^(UTC|Etc\/UTC|GMT)$/i.test(zone)) {
-        return { iso: new Date(wall).toISOString(), zone: 'UTC' };
-    }
-    let offset: number;
-    try {
-        offset = zoneOffset(wall, zone);
-        // a second pass settles the offset of a wall time next to a transition
-        offset = zoneOffset(wall - offset, zone);
-    } catch {
+    const instant = wallToInstant(entry.dateTime, zone);
+    if (instant === null) {
         throw badRequest(
             `A valid TimeZone value must be specified. The following TimeZone value is not supported: '${zone}'.`,
             'TimeZoneNotSupportedException'
         );
     }
-    return { iso: new Date(wall - offset).toISOString(), zone };
+    return { iso: new Date(instant).toISOString(), zone: isUtc(zone) ? 'UTC' : zone };
 }
 
 /** A query parameter instant (startDateTime, endDateTime): ISO with an offset or Z, or a wall time read as UTC */

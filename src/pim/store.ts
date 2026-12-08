@@ -23,6 +23,8 @@ export interface PimCollection {
     name: string;
     /** the account's default calendar, contacts folder or task list, which can not be deleted */
     primary: boolean;
+    /** fields a provider view keeps on a collection (a calendar's description and time zone) */
+    data?: Record<string, any> | undefined;
     version: number;
     created: string;
     updated: string;
@@ -123,8 +125,24 @@ export class PimStore {
 
     renameCollection(id: string, name: string): PimCollection {
         checkName(name);
+        return this.updateCollection(id, { name });
+    }
+
+    /** Sets a collection's name and fields; a field set to undefined is removed */
+    updateCollection(id: string, change: { name?: string | undefined; data?: Record<string, any> | undefined }): PimCollection {
         const collection = this.collection(id);
-        collection.name = name;
+        if (change.name !== undefined) {
+            checkName(change.name);
+            collection.name = change.name;
+        }
+        for (const [key, value] of Object.entries(change.data || {})) {
+            collection.data = collection.data || {};
+            if (value === undefined) {
+                delete collection.data[key];
+            } else {
+                collection.data[key] = value;
+            }
+        }
         collection.version++;
         collection.updated = this.now();
         return collection;
@@ -153,12 +171,16 @@ export class PimStore {
         return item;
     }
 
-    createItem(collection: string, data: Record<string, any>): PimItem {
+    /** Adds an item; `id` is one the client chose (Google lets it), refused when another item has it */
+    createItem(collection: string, data: Record<string, any>, id?: string): PimItem {
         const parent = this.collection(collection);
         const kind = ITEM_KIND[parent.kind];
-        const id = newId(this.state, kind);
+        if (id !== undefined && this.state.items[id]) {
+            throw new ImapKitError('An item with the id ' + id + ' exists already', 'ALREADYEXISTS');
+        }
+        id = id ?? newId(this.state, kind);
         const now = this.now();
-        const item = { id, collection, kind, data: { ...data }, version: 1, created: now, updated: now };
+        const item: PimItem = { id, collection, kind, data: { ...data }, version: 1, created: now, updated: now };
         this.state.items[id] = item;
         this.logChange(item, false);
         return item;
