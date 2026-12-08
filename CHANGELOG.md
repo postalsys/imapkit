@@ -1,5 +1,12 @@
 # Changelog
 
+## [6.3.0](https://github.com/postalsys/imapkit/compare/v6.2.0...v6.3.0) (2026-12-08)
+
+
+### Features
+
+* renameUser, deleteUsers, addUser storage and message counts in listAccounts ([#132](https://github.com/postalsys/imapkit/issues/132)) ([8568055](https://github.com/postalsys/imapkit/commit/8568055e21004b6d6dbc059a7d60b35f216e8762))
+
 ## [6.2.0](https://github.com/postalsys/imapkit/compare/v6.1.0...v6.2.0) (2026-12-07)
 
 
