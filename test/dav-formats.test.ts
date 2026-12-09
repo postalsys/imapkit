@@ -291,6 +291,22 @@ describe('time zones of written events', () => {
         assert.strictEqual(writableZone('Europe/Tallinn;X=1'), false);
     });
 
+    it('writes VTIMEZONEs only for the times it writes in a zone, and only for zones it knows', () => {
+        const lines = calendarLines([
+            'BEGIN:VEVENT',
+            'X-A;TZID=Asia/Tokyo:20240101T000000',
+            'DTSTART;TZID=Not/AZone:20240101T000000',
+            'DTSTART;TZID=Europe/Tallinn:20240101T000000',
+            'END:VEVENT'
+        ]);
+        assert.deepStrictEqual(
+            lines.filter(line => line.startsWith('TZID:')),
+            ['TZID:Europe/Tallinn']
+        );
+        // an event outside 1900 to 2200 is refused
+        assert.throws(() => eventFields(vevent(['UID:old', 'DTSTART:00010101T090000Z']), 'a@example.com'), ICalError);
+    });
+
     it('writes a zone without changes, or with irregular ones, as the offsets themselves', () => {
         const kolkata = vtimezoneLines('Asia/Kolkata', 2025);
         assert.deepStrictEqual(kolkata.slice(2, 5), ['BEGIN:STANDARD', 'DTSTART:19700101T000000', 'TZOFFSETFROM:+0530']);

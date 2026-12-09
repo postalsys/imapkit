@@ -81,8 +81,25 @@ const observance = (transition: Transition, extra: string[]) => {
     ];
 };
 
+// built VTIMEZONEs by zone and year: building one asks Intl for about 1,700 offsets
+const built = new Map<string, string[]>();
+const BUILT_LIMIT = 1000;
+
 /** The VTIMEZONE of an IANA zone for events around `year`; throws for a zone Intl does not know */
 export function vtimezoneLines(zone: string, year: number): string[] {
+    const key = `${zone} ${year}`;
+    let lines = built.get(key);
+    if (!lines) {
+        lines = buildVtimezone(zone, year);
+        if (built.size >= BUILT_LIMIT) {
+            built.clear();
+        }
+        built.set(key, lines);
+    }
+    return lines;
+}
+
+function buildVtimezone(zone: string, year: number): string[] {
     // the observances start two years early, so a time early in `year` is after the first of them
     const from = Date.UTC(year - 2, 0, 1);
     const years = [year - 2, year - 1, year, year + 1].map(entry => transitions(zone, Date.UTC(entry, 0, 1), Date.UTC(entry + 1, 0, 1)));

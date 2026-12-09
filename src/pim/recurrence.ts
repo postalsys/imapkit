@@ -53,6 +53,8 @@ const DAY = 86400000;
 export const OCCURRENCE_LIMIT = 1000;
 // periods one expansion walks at most, whatever the window: a daily series from 1900 to 2200 is about 110000
 const PERIOD_LIMIT = 200000;
+// more than any zone's offset from UTC, so a wall time this far before a window is before it in every zone
+const ZONE_SPAN = 15 * 3600000;
 
 // a BY list without repeats: a repeated value adds nothing but candidates to every period an expansion walks
 const integers = (value: string, min: number, max: number, name: string): number[] => [
@@ -282,6 +284,14 @@ export function expand(series: Series, start: number, end: number, from: number,
         const starts = periodStarts(rule, wallStart, period).filter(instant => instant > wallStart);
         empty = starts.length ? 0 : empty + 1;
         for (const wall of starts) {
+            if (local && wall + length + ZONE_SPAN < from) {
+                // far enough before the window that no offset brings it in: only counted, without asking Intl
+                if (wall - ZONE_SPAN > until || index >= count) {
+                    return out;
+                }
+                index++;
+                continue;
+            }
             if (!take(local ? wallInstant(wall, local) : wall)) {
                 return out;
             }

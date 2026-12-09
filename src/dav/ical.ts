@@ -7,7 +7,7 @@
  */
 
 import { parseSeries, seriesLines } from '../pim/recurrence.js';
-import { wallToInstant, zoneOffset } from '../pim/time.js';
+import { inRange, wallToInstant, zoneOffset } from '../pim/time.js';
 import { localStamp, vtimezoneLines, writableZone } from './timezone.js';
 
 export interface Property {
@@ -295,6 +295,9 @@ export function eventFields(vevent: Component, user: string): Record<string, any
     if (end < start.instant) {
         throw new ICalError('An event ends before it starts');
     }
+    if (!inRange(start.instant) || !inRange(end)) {
+        throw new ICalError('An event lies between 1900 and 2200');
+    }
     const data: Record<string, any> = {
         uid: text(vevent, 'UID'),
         title: text(vevent, 'SUMMARY') || '',
@@ -447,13 +450,17 @@ export function eventLines(
     return lines;
 }
 
+// zones one VCALENDAR describes at most; a time in another one is still read by its IANA name
+const MAX_ZONES = 10;
+
 /** A VCALENDAR around components, with a VTIMEZONE for every zone a TZID of theirs names */
 export function calendarLines(body: string[]): string[] {
     // the earliest year each zone is used in, which its VTIMEZONE covers from
     const zones = new Map<string, number>();
     for (const line of body) {
-        const match = /^[A-Z-]+;TZID=([^:;]+):(\d{4})/.exec(line);
-        if (match) {
+        // only the times this module writes in a zone, so a property a client wrote never costs a VTIMEZONE
+        const match = /^(?:DTSTART|DTEND|DUE|RECURRENCE-ID);TZID=([^:;]+):(\d{4})/.exec(line);
+        if (match && writableZone(match[1]) && (zones.has(match[1]) || zones.size < MAX_ZONES)) {
             zones.set(match[1], Math.min(zones.get(match[1]) ?? Infinity, Number(match[2])));
         }
     }

@@ -289,11 +289,14 @@ class DavView implements SchedulingView {
         if (box === 'outbox') {
             throw new DavError(404, 'Not found');
         }
-        const message = this.inbox()[name];
+        const message = Object.hasOwn(this.inbox(), name) ? this.inbox()[name] : undefined;
         return { resource: message ? { type: 'message', href: href + encodeSegment(name), name, message } : null };
     }
 
     inbox = (): Record<string, InboxMessage> => (this.dav.inbox ??= {});
+
+    /** what calendar-data with expand has added to this request's response so far */
+    expanded = 0;
 
     // -- resource content
 
@@ -506,7 +509,10 @@ class DavView implements SchedulingView {
 
     /** A multistatus response with the properties asked for (allprop when `wanted` is null) */
     propsOf(resource: Resource, wanted: XmlElement[] | null): string {
-        const asked = wanted || ALLPROP.map(([ns, name]) => ({ ns, name, attrs: {}, children: [], text: '' }));
+        // a property asked for twice is answered once
+        const asked = (wanted || ALLPROP.map(([ns, name]) => ({ ns, name, attrs: {}, children: [], text: '' }))).filter(
+            (entry, i, list) => list.findIndex(other => other.ns === entry.ns && other.name === entry.name) === i
+        );
         const found: string[] = [];
         const missing: string[] = [];
         for (const entry of asked) {
@@ -556,6 +562,8 @@ class DavView implements SchedulingView {
         const out: string[] = [];
         const start = Date.parse(item.data.start);
         const end = Date.parse(item.data.end);
+        // stop building instances once they pass what the response may hold
+        const room = () => out.reduce((total, line) => total + line.length, 0) + this.expanded <= EXPAND_LIMIT;
         if (master && item.data.recurrence) {
             let occurrences: { start: number; end: number }[];
             try {
@@ -565,6 +573,9 @@ class DavView implements SchedulingView {
             }
             for (const occurrence of occurrences) {
                 out.push(...instance(master, occurrence.start, occurrence.end, occurrence.start));
+                if (!room()) {
+                    break;
+                }
             }
         } else if (master && overlaps(start, end)) {
             out.push(...instance(master, start, end));
@@ -577,7 +588,16 @@ class DavView implements SchedulingView {
                 out.push(...instance(override, overrideStart, overrideEnd, at));
             }
         }
-        return el(NS.c, 'calendar-data', escapeXml(serialize(calendarLines(out))));
+        const text = serialize(calendarLines(out));
+        this.expanded += text.length;
+        if (this.expanded > EXPAND_LIMIT) {
+            throw new DavError(
+                403,
+                'The expanded instances are too large for one response; ask for a shorter window',
+                el(NS.d, 'number-of-matches-within-limits')
+            );
+        }
+        return el(NS.c, 'calendar-data', escapeXml(text));
     }
 
     children(resource: Resource): Resource[] {
@@ -1029,13 +1049,16 @@ class DavView implements SchedulingView {
         if (!attendees.length || attendees.length > 100) {
             throw invalid('A request names 1 to 100 attendees');
         }
+        // an address asked for twice is looked up once
+        const answered = new Map<string, BusyPeriod[]>();
         const responses = attendees.map(attendee => {
             const owner = localUser(this.server, attendee.value);
             const head = `<c:response><c:recipient><d:href>${escapeXml(attendee.value)}</d:href></c:recipient>`;
             if (!owner) {
                 return `${head}<c:request-status>3.7;Invalid calendar user</c:request-status></c:response>`;
             }
-            const busy = this.viewOf(owner, view => (view as DavView).busyTimes(window.from, window.to));
+            const busy = answered.get(owner) ?? this.viewOf(owner, view => (view as DavView).busyTimes(window.from, window.to));
+            answered.set(owner, busy);
             const reply = freeBusyReply(query, addressOf(attendee.value), organizer, window.from, window.to, busy);
             return `${head}<c:request-status>2.0;Success</c:request-status><c:calendar-data>${escapeXml(reply)}</c:calendar-data></c:response>`;
         });
@@ -1115,13 +1138,14 @@ class DavView implements SchedulingView {
             if (content.length > MAX_ATTACHMENT_SIZE) {
                 throw new DavError(413, `An attachment is at most ${MAX_ATTACHMENT_SIZE} bytes`, el(NS.c, 'max-attachment-size'));
             }
-            const replaced = files[managedId]?.size ?? 0;
+            const previous = Object.hasOwn(files, managedId) ? files[managedId] : undefined;
+            const replaced = previous?.size ?? 0;
             if (storedSize(files) - replaced + content.length > MAX_ATTACHMENT_STORAGE) {
                 throw new DavError(507, 'The attachments of this account take up all the space they may');
             }
             return {
                 // an update without a name keeps the one the file has
-                filename: headers.disposition || !files[managedId] ? readFilename(headers.disposition) : files[managedId].filename,
+                filename: headers.disposition || !previous ? readFilename(headers.disposition) : previous.filename,
                 contentType: readContentType(headers.contentType),
                 size: content.length,
                 content: content.toString('base64'),
@@ -1211,8 +1235,10 @@ class DavView implements SchedulingView {
                 if (calendar !== (kind === 'c:calendar-multiget')) {
                     break;
                 }
-                const hrefs = childrenOf(body, NS.d, 'href').map(entry => entry.text.trim());
-                if (hrefs.length > MULTIGET_LIMIT) {
+                const named = childrenOf(body, NS.d, 'href');
+                // an href named twice is answered once
+                const hrefs = [...new Set(named.map(entry => entry.text.trim()))];
+                if (named.length > MULTIGET_LIMIT) {
                     throw new DavError(403, `A multiget names at most ${MULTIGET_LIMIT} resources`, el(NS.d, 'number-of-matches-within-limits'));
                 }
                 const responses = hrefs.map(href => {
@@ -1370,6 +1396,9 @@ class DavView implements SchedulingView {
         return { status: 207, body: multistatus(responses, `<d:sync-token>${escapeXml(this.syncToken(collection))}</d:sync-token>`) };
     }
 }
+
+/** What calendar-data with expand may add up to in one response */
+const EXPAND_LIMIT = 16 * 1024 * 1024;
 
 const messageEtag = (message: InboxMessage) => `"${crypto.createHash('sha1').update(message.text).digest('hex').slice(0, 16)}"`;
 

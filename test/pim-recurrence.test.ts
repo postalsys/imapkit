@@ -110,4 +110,23 @@ describe('recurrence lines', () => {
             '2024-04-07T06:00'
         ]);
     });
+
+    it('walks a long zoned series up to a far window without asking for the offset of every early occurrence', () => {
+        const start = at('1900-01-01T08:00:00Z');
+        const from = at('2199-12-01T00:00:00Z');
+        const zoned = expand(parseSeries(['RRULE:FREQ=DAILY']), start, start + 3600000, from, at('2199-12-03T00:00:00Z'), 10, 'Europe/Berlin');
+        const plain = expand(parseSeries(['RRULE:FREQ=DAILY']), start, start + 3600000, from, at('2199-12-03T00:00:00Z'), 10);
+        // the same occurrences, counted the same: 09:00 in Berlin is 08:00Z in winter
+        assert.deepStrictEqual(
+            zoned.map(entry => [entry.index, new Date(entry.start).toISOString()]),
+            plain.map(entry => [entry.index, new Date(entry.start).toISOString()])
+        );
+        assert.strictEqual(zoned.length, 2);
+        // COUNT and UNTIL end a series that never reaches the window
+        assert.deepStrictEqual(expand(parseSeries(['RRULE:FREQ=DAILY;COUNT=5']), start, start + 1, from, from + 86400000, 10, 'Europe/Berlin'), []);
+        assert.deepStrictEqual(
+            expand(parseSeries(['RRULE:FREQ=DAILY;UNTIL=19000201T000000Z']), start, start + 1, from, from + 86400000, 10, 'Europe/Berlin'),
+            []
+        );
+    });
 });

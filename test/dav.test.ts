@@ -266,6 +266,26 @@ describe('CalDAV and CardDAV', () => {
             `<c:calendar-multiget ${NS_ATTRS}><d:prop><c:calendar-data><c:expand start="20240701T000000Z" end="20240702T000000Z"/></c:calendar-data></d:prop><d:href>${path}${other.id}.ics</d:href></c:calendar-multiget>`
         );
         assert.doesNotMatch(textOf(lunch[0].props['calendar-data']) || '', /BEGIN:VEVENT/);
+        // an href or a property named twice is answered once
+        const twice = await dav.report(
+            path,
+            `<c:calendar-multiget ${NS_ATTRS}><d:prop><d:getetag/><d:getetag/></d:prop><d:href>${path}${other.id}.ics</d:href><d:href>${path}${other.id}.ics</d:href></c:calendar-multiget>`
+        );
+        assert.strictEqual(twice.length, 1);
+        // expanded instances that would not fit a response are refused
+        await dav.put(
+            path + 'long.ics',
+            EVENT('long@test', 'Long', '20240701T080000Z', '20240701T081500Z', ['RRULE:FREQ=DAILY', `DESCRIPTION:${'x'.repeat(20000)}`]),
+            ICS
+        );
+        await assert.rejects(
+            dav.report(
+                path,
+                `<c:calendar-multiget ${NS_ATTRS}><d:prop><c:calendar-data><c:expand start="20240701T000000Z" end="21000101T000000Z"/></c:calendar-data></d:prop><d:href>${path}long.ics</d:href></c:calendar-multiget>`
+            ),
+            (err: DavError) => err.davStatus === 403
+        );
+        await dav.delete(path + 'long.ics');
         await assert.rejects(
             dav.report(
                 path,
@@ -435,6 +455,7 @@ describe('CalDAV and CardDAV', () => {
         assert.strictEqual((await raw(new URL(aliceInbox[0].href, base).pathname)).status, 200);
         assert.strictEqual((await raw(new URL(aliceInbox[0].href, base).pathname, { method: 'DELETE' })).status, 204);
         assert.strictEqual((await inbox('alice@example.com')).length, 0);
+        assert.strictEqual((await raw('/dav/calendars/alice@example.com/inbox/__proto__')).status, 404);
 
         // a change Bob keeps quiet (Schedule-Reply: F) reaches nobody
         text = await (await raw(bobPath, { user: 'bob@example.com' })).text();
