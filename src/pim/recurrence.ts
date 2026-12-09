@@ -48,6 +48,8 @@ const FREQUENCIES: Frequency[] = ['DAILY', 'WEEKLY', 'MONTHLY', 'YEARLY'];
 const DAY = 86400000;
 // what one expansion yields at most, so a series without an end can not run away
 export const OCCURRENCE_LIMIT = 1000;
+// periods one expansion walks at most, whatever the window: a daily series from 1900 to 2200 is about 110000
+const PERIOD_LIMIT = 200000;
 
 const integers = (value: string, min: number, max: number, name: string): number[] =>
     value.split(',').map(part => {
@@ -264,7 +266,7 @@ export function expand(series: Series, start: number, end: number, from: number,
     }
     // past the window, past UNTIL or COUNT: done; a rule that picks nothing for a long run (BYMONTHDAY=31 in a
     // February-only rule) ends after 100000 empty periods
-    for (let period = 0, empty = 0; empty < 100000; period++) {
+    for (let period = 0, empty = 0; empty < 100000 && period < PERIOD_LIMIT; period++) {
         const starts = periodStarts(rule, start, period).filter(instant => instant > start);
         empty = starts.length ? 0 : empty + 1;
         for (const instant of starts) {

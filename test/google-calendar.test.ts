@@ -261,12 +261,40 @@ describe('Google Calendar', () => {
                 body: {
                     timeMin: '2024-07-01T00:00:00Z',
                     timeMax: '2024-07-02T00:00:00Z',
-                    items: [{ id: 'primary' }, { id: 'bob@example.com' }, { id: 'nobody@example.com' }, { id: 'primary' }]
+                    items: [{ id: 'primary' }, { id: 'bob@example.com' }, { id: 'nobody@example.com' }, { id: 'primary' }, { id: 'BOB@example.com' }]
                 }
             })
         ).body;
         assert.deepStrictEqual(result.calendars.primary.busy, [{ start: '2024-07-01T09:00:00.000Z', end: '2024-07-01T10:00:00.000Z' }]);
         assert.deepStrictEqual(result.calendars['bob@example.com'].busy, []);
+        // the same owner under another spelling is answered once
+        assert.deepStrictEqual(result.calendars['BOB@example.com'], result.calendars['bob@example.com']);
+        // a window far off, or empty, is refused before any series is expanded
+        await api('/calendars/primary/events', {
+            body: { ...event('Daily', '2024-07-01T08:00:00Z', '2024-07-01T08:30:00Z'), recurrence: ['RRULE:FREQ=DAILY'] }
+        });
+        for (const [min, max] of [
+            ['+275760-09-12T00:00:00Z', '+275760-09-13T00:00:00Z'],
+            ['2024-07-02T00:00:00Z', '2024-07-01T00:00:00Z']
+        ]) {
+            assert.strictEqual(
+                (await api(`/calendars/primary/events?singleEvents=true&timeMin=${encodeURIComponent(min)}&timeMax=${encodeURIComponent(max)}`)).status,
+                400
+            );
+        }
+        assert.strictEqual(
+            (await api('/freeBusy', { body: { timeMin: '+275760-09-12T00:00:00Z', timeMax: '+275760-09-13T00:00:00Z', items: [{ id: 'primary' }] } })).status,
+            400
+        );
+        // a zone is checked even when the time carries an offset
+        assert.strictEqual(
+            (
+                await api('/calendars/primary/events', {
+                    body: { summary: 'z', start: { dateTime: '2024-07-01T08:00:00Z', timeZone: 'Mars/Olympus' }, end: { dateTime: '2024-07-01T09:00:00Z' } }
+                })
+            ).status,
+            400
+        );
         assert.strictEqual(result.calendars['nobody@example.com'].errors[0].reason, 'notFound');
         assert.strictEqual(
             (await api('/freeBusy', { body: { timeMin: '2024-07-01', timeMax: '2024-07-02T00:00:00Z', items: [{ id: 'primary' }] } })).status,

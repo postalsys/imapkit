@@ -44,8 +44,11 @@ export interface PimItem {
 interface LogEntry {
     seq: number;
     collection: string;
+    kind: ItemKind;
     id: string;
     deleted: boolean;
+    /** when the change was made (ISO), for a client that syncs by time (Google Tasks' updatedMin) */
+    at: string;
 }
 
 export interface PimState {
@@ -218,6 +221,31 @@ export class PimStore {
      * was trimmed past `seq` or `seq` is ahead of the log, which a provider answers as an expired sync state
      */
     changesSince(collection: string, seq: number): PimChanges | null {
+        return this.collectChanges(seq, entry => entry.collection === collection);
+    }
+
+    /** What changed in every collection of a kind after `seq` (Google's contacts sync covers all address books) */
+    changesSinceKind(kind: ItemKind, seq: number): PimChanges | null {
+        return this.collectChanges(seq, entry => entry.kind === kind);
+    }
+
+    /** The items of a collection changed at or after a time, and the ids deleted since then */
+    changesAfter(collection: string, time: string): { changed: PimItem[]; deleted: string[] } {
+        const changed = this.items(collection).filter(item => item.updated >= time);
+        const deleted = new Set<string>();
+        for (const entry of this.state.log) {
+            if (entry.collection === collection && entry.at >= time) {
+                if (entry.deleted) {
+                    deleted.add(entry.id);
+                } else {
+                    deleted.delete(entry.id);
+                }
+            }
+        }
+        return { changed, deleted: [...deleted].filter(id => !this.state.items[id]) };
+    }
+
+    collectChanges(seq: number, match: (entry: LogEntry) => boolean): PimChanges | null {
         const log = this.state.log;
         const oldest = log.length ? log[0].seq : this.state.seq + 1;
         if (!Number.isInteger(seq) || seq < 0 || seq > this.state.seq || (seq < oldest - 1 && log.length >= LOG_LIMIT)) {
@@ -226,7 +254,7 @@ export class PimStore {
         const changed = new Map<string, PimItem>();
         const deleted = new Set<string>();
         for (const entry of log) {
-            if (entry.seq <= seq || entry.collection !== collection) {
+            if (entry.seq <= seq || !match(entry)) {
                 continue;
             }
             if (entry.deleted) {
@@ -243,9 +271,26 @@ export class PimStore {
         return { changed: [...changed.values()], deleted: [...deleted], seq: this.state.seq };
     }
 
+    /** Moves an item to another collection of its kind: a deletion from the old one and a change in the new one */
+    moveItem(id: string, collection: string): PimItem {
+        const item = this.item(id);
+        const target = this.collection(collection);
+        if (ITEM_KIND[target.kind] !== item.kind) {
+            throw new ImapKitError('An item moves only to a collection of its kind', 'INVALID');
+        }
+        if (item.collection !== collection) {
+            this.logChange(item, true);
+            item.collection = collection;
+            item.version++;
+            item.updated = this.now();
+            this.logChange(item, false);
+        }
+        return item;
+    }
+
     logChange(item: PimItem, deleted: boolean): void {
         this.state.seq++;
-        this.state.log.push({ seq: this.state.seq, collection: item.collection, id: item.id, deleted });
+        this.state.log.push({ seq: this.state.seq, collection: item.collection, kind: item.kind, id: item.id, deleted, at: this.now() });
         if (this.state.log.length > LOG_LIMIT) {
             this.state.log.splice(0, this.state.log.length - LOG_LIMIT);
         }

@@ -13,39 +13,39 @@
 import type http from 'node:http';
 import type { IMAPServer } from '../server.js';
 import type { OAuthProvider } from '../oauth/provider.js';
-import { readRaw } from '../rest.js';
-import { GmailError } from '../gmail/routes.js';
+import {
+    GoogleError as GmailError,
+    SCOPE,
+    checkQuery,
+    collectionCall,
+    decodeToken,
+    encodeToken,
+    forbidden,
+    googleEntry,
+    instantParam,
+    invalid,
+    notAllowed,
+    notFound,
+    pageOf,
+    readJson,
+    type Answer,
+    type Request
+} from './common.js';
 import { PimStore, type PimCollection, type PimItem } from '../pim/store.js';
 import { RecurrenceError, expand, parseSeries, seriesLines } from '../pim/recurrence.js';
-import { formatInZone, isUtc, wallToInstant } from '../pim/time.js';
+import { EARLIEST, LATEST, formatInZone, isUtc, wallToInstant } from '../pim/time.js';
 
 const BODY_LIMIT = 1024 * 1024;
 const PAGE_DEFAULT = 250;
 const PAGE_MAX = 2500;
-const SCOPE = 'https://www.googleapis.com/auth/';
+const CALENDAR_ERRORS = { invalid: 'Missing title.', exists: 'A calendar with that title exists already.' };
+const PAGE = { key: 'items', size: 'maxResults', fallback: PAGE_DEFAULT, max: PAGE_MAX };
 const READ_SCOPES = ['calendar', 'calendar.readonly', 'calendar.events', 'calendar.events.readonly'].map(name => SCOPE + name);
 const WRITE_SCOPES = ['calendar', 'calendar.events'].map(name => SCOPE + name);
 // calendars themselves (create, rename, delete) need the full calendar scope
 const CALENDAR_SCOPES = [SCOPE + 'calendar'];
 
-export const CALENDAR_SCOPE_NAMES = ['calendar', 'calendar.readonly', 'calendar.events', 'calendar.events.readonly'];
-
-const invalid = (message: string) => new GmailError(400, message, 'INVALID_ARGUMENT', 'invalid');
-const notFound = () => new GmailError(404, 'Not Found', 'NOT_FOUND', 'notFound');
-const forbidden = () => new GmailError(403, 'Request had insufficient authentication scopes.', 'PERMISSION_DENIED', 'insufficientPermissions');
 const gone = () => new GmailError(410, 'Sync token is no longer valid, a full sync is required.', 'ABORTED', 'fullSyncRequired');
-
-interface Answer {
-    status: number;
-    body?: unknown;
-}
-
-interface Request {
-    method: string;
-    segments: string[];
-    query: URLSearchParams;
-    body: Buffer;
-}
 
 const RESPONSE_IN: Record<string, string> = { needsAction: 'notResponded', accepted: 'accepted', tentative: 'tentativelyAccepted', declined: 'declined' };
 const RESPONSE_OUT: Record<string, string> = {
@@ -69,21 +69,6 @@ const stamp = (instant: number) =>
 const readStamp = (value: string) =>
     Date.parse(`${value.slice(0, 4)}-${value.slice(4, 6)}-${value.slice(6, 11)}:${value.slice(11, 13)}:${value.slice(13, 15)}Z`);
 
-function readJson(request: Request): Record<string, any> {
-    if (!request.body.length) {
-        return {};
-    }
-    try {
-        const parsed = JSON.parse(request.body.toString('utf-8'));
-        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-            return parsed;
-        }
-    } catch {
-        // answered below
-    }
-    throw invalid('Invalid JSON payload received.');
-}
-
 /** A start or end of an event body: { date } or { dateTime, timeZone } */
 function readBoundary(value: any, field: string, fallbackZone: string): { iso: string; date: boolean; zone: string } {
     if (value && typeof value.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value.date)) {
@@ -93,6 +78,9 @@ function readBoundary(value: any, field: string, fallbackZone: string): { iso: s
         throw invalid(`Missing ${field} time.`);
     }
     const zone = typeof value.timeZone === 'string' && value.timeZone ? value.timeZone : fallbackZone;
+    if (wallToInstant('2024-01-01T00:00:00', zone) === null) {
+        throw invalid(`Invalid time zone definition for ${field} time.`);
+    }
     let instant: number | null;
     if (/(Z|[+-]\d{2}:\d{2})$/.test(value.dateTime)) {
         instant = Date.parse(value.dateTime);
@@ -210,12 +198,12 @@ class GoogleCalendar {
 
     calendarList(request: Request, rest: string[]): Answer {
         if (request.method !== 'GET') {
-            throw new GmailError(405, 'Method not allowed');
+            throw notAllowed();
         }
         if (!rest.length) {
             checkQuery(request.query, ['maxResults', 'pageToken', 'minAccessRole', 'showDeleted', 'showHidden']);
             const entries = this.pim.collections('calendar').map(calendar => this.calendarResource(calendar, true));
-            return { status: 200, body: { kind: 'calendar#calendarList', etag: `"${this.pim.latest()}"`, ...pageOf(request, entries, 'items') } };
+            return { status: 200, body: { kind: 'calendar#calendarList', etag: `"${this.pim.latest()}"`, ...pageOf(request, entries, PAGE) } };
         }
         return { status: 200, body: this.calendarResource(this.calendarOf(rest[0]), true) };
     }
@@ -223,14 +211,14 @@ class GoogleCalendar {
     calendars(request: Request, rest: string[]): Answer {
         if (!rest.length) {
             if (request.method !== 'POST') {
-                throw new GmailError(405, 'Method not allowed');
+                throw notAllowed();
             }
             this.need(CALENDAR_SCOPES);
             const body = readJson(request);
             if (typeof body.summary !== 'string' || !body.summary.trim()) {
                 throw invalid('Missing title.');
             }
-            const calendar = this.collectionCall(() => this.pim.createCollection('calendar', body.summary));
+            const calendar = collectionCall(() => this.pim.createCollection('calendar', body.summary), CALENDAR_ERRORS);
             this.pim.updateCollection(calendar.id, { data: calendarData(body) });
             return { status: 200, body: this.calendarResource(calendar, false) };
         }
@@ -243,11 +231,13 @@ class GoogleCalendar {
                 case 'PUT': {
                     this.need(CALENDAR_SCOPES);
                     const body = readJson(request);
-                    this.collectionCall(() =>
-                        this.pim.updateCollection(calendar.id, {
-                            name: typeof body.summary === 'string' && !calendar.primary ? body.summary : undefined,
-                            data: calendarData(body)
-                        })
+                    collectionCall(
+                        () =>
+                            this.pim.updateCollection(calendar.id, {
+                                name: typeof body.summary === 'string' && !calendar.primary ? body.summary : undefined,
+                                data: calendarData(body)
+                            }),
+                        CALENDAR_ERRORS
                     );
                     return { status: 200, body: this.calendarResource(calendar, false) };
                 }
@@ -259,7 +249,7 @@ class GoogleCalendar {
                     this.pim.deleteCollection(calendar.id);
                     return { status: 204 };
             }
-            throw new GmailError(405, 'Method not allowed');
+            throw notAllowed();
         }
         if (rest[1] !== 'events') {
             throw notFound();
@@ -271,7 +261,7 @@ class GoogleCalendar {
             if (request.method === 'POST') {
                 return this.createEvent(request, calendar);
             }
-            throw new GmailError(405, 'Method not allowed');
+            throw notAllowed();
         }
         if (rest[2] === 'watch' && rest.length === 3 && request.method === 'POST') {
             return this.watch(request, calendar);
@@ -280,20 +270,6 @@ class GoogleCalendar {
             return this.event(request, calendar, rest[2]);
         }
         throw notFound();
-    }
-
-    collectionCall<T>(fn: () => T): T {
-        try {
-            return fn();
-        } catch (err) {
-            if ((err as { code?: string }).code === 'INVALID') {
-                throw invalid((err as Error).message);
-            }
-            if ((err as { code?: string }).code === 'ALREADYEXISTS') {
-                throw new GmailError(409, 'A calendar with that title exists already.', 'ALREADY_EXISTS', 'duplicate');
-            }
-            throw err;
-        }
     }
 
     // -- events
@@ -510,9 +486,9 @@ class GoogleCalendar {
         throw notFound();
     }
 
-    instances(item: PimItem, from: number, to: number): { start: number; end: number }[] {
+    instances(item: PimItem, from: number, to: number, limit?: number): { start: number; end: number }[] {
         try {
-            return expand(parseSeries(item.data.recurrence), Date.parse(item.data.start), Date.parse(item.data.end), from, to);
+            return expand(parseSeries(item.data.recurrence), Date.parse(item.data.start), Date.parse(item.data.end), from, to, limit);
         } catch (err) {
             if (err instanceof RecurrenceError) {
                 return [{ start: Date.parse(item.data.start), end: Date.parse(item.data.end) }];
@@ -550,7 +526,7 @@ class GoogleCalendar {
                 }
                 return { status: 204 };
         }
-        throw new GmailError(405, 'Method not allowed');
+        throw notAllowed();
     }
 
     /** A change to one instance: the instance leaves the series (EXDATE) and stays as an exception of it */
@@ -604,8 +580,11 @@ class GoogleCalendar {
         if (query.has('orderBy') && !['startTime', 'updated'].includes(query.get('orderBy') as string)) {
             throw invalid('Invalid value for orderBy.');
         }
-        const from = instantParam(query.get('timeMin'), 'timeMin', -Infinity);
-        const to = instantParam(query.get('timeMax'), 'timeMax', Infinity);
+        const from = instantParam(query.get('timeMin'), 'timeMin', EARLIEST);
+        const to = instantParam(query.get('timeMax'), 'timeMax', LATEST);
+        if (to <= from) {
+            throw invalid('The specified time range is empty.');
+        }
         const uid = query.get('iCalUID');
         const entries: { start: number; resource: Record<string, unknown> }[] = [];
         for (const item of this.pim.items(calendar.id)) {
@@ -613,7 +592,8 @@ class GoogleCalendar {
                 continue;
             }
             if (item.data.recurrence) {
-                const instances = this.instances(item, from === -Infinity ? 0 : from, to === Infinity ? Date.parse('2100-01-01T00:00:00Z') : to);
+                // without singleEvents a series is listed once: one instance in the window is enough to know it is there
+                const instances = this.instances(item, from, to, single ? undefined : 1);
                 if (single) {
                     entries.push(...instances.map(instant => ({ start: instant.start, resource: this.eventResource(item, calendar, instant) })));
                 } else if (instances.length) {
@@ -630,17 +610,21 @@ class GoogleCalendar {
         const page = pageOf(
             request,
             entries.map(entry => entry.resource),
-            'items'
+            PAGE
         );
         return {
             status: 200,
-            body: { ...listHeader(calendar, this), ...page, ...(page.nextPageToken ? {} : { nextSyncToken: syncToken(calendar.id, this.pim.latest()) }) }
+            body: {
+                ...listHeader(calendar, this),
+                ...page,
+                ...(page.nextPageToken ? {} : { nextSyncToken: encodeToken({ c: calendar.id, s: this.pim.latest() }) })
+            }
         };
     }
 
     syncChanges(request: Request, calendar: PimCollection, token: string): Answer {
-        const state = readSyncToken(token);
-        const changes = state && state.c === calendar.id ? this.pim.changesSince(calendar.id, state.s) : null;
+        const state = decodeToken(token);
+        const changes = state && state.c === calendar.id && Number.isInteger(state.s) ? this.pim.changesSince(calendar.id, state.s) : null;
         if (!changes) {
             throw gone();
         }
@@ -648,10 +632,10 @@ class GoogleCalendar {
             ...changes.changed.map(item => this.eventResource(item, calendar)),
             ...changes.deleted.map(id => ({ kind: 'calendar#event', etag: `"0"`, id, status: 'cancelled' }))
         ];
-        const page = pageOf(request, resources, 'items');
+        const page = pageOf(request, resources, PAGE);
         return {
             status: 200,
-            body: { ...listHeader(calendar, this), ...page, ...(page.nextPageToken ? {} : { nextSyncToken: syncToken(calendar.id, changes.seq) }) }
+            body: { ...listHeader(calendar, this), ...page, ...(page.nextPageToken ? {} : { nextSyncToken: encodeToken({ c: calendar.id, s: changes.seq }) }) }
         };
     }
 
@@ -682,6 +666,7 @@ class GoogleCalendar {
             throw invalid('freeBusy needs timeMin, timeMax and 1 to 50 items.');
         }
         const calendars: Record<string, unknown> = {};
+        const answered = new Map<string, unknown>();
         for (const entry of body.items) {
             const id = String(entry && entry.id);
             if (id in calendars) {
@@ -690,6 +675,12 @@ class GoogleCalendar {
             const owner = id === 'primary' ? this.user : Object.keys(this.server.users || {}).find(name => name.toLowerCase() === id.toLowerCase());
             if (!owner) {
                 calendars[id] = { busy: [], errors: [{ domain: 'global', reason: 'notFound' }] };
+                continue;
+            }
+            // an owner asked for again under another spelling is answered from the first answer
+            const known = answered.get(owner);
+            if (known) {
+                calendars[id] = known;
                 continue;
             }
             const busy = this.server.withStore(this.server.getStore(owner), () => {
@@ -708,6 +699,7 @@ class GoogleCalendar {
                 return slots.sort((a, b) => a.start - b.start);
             });
             calendars[id] = { busy: busy.map(span => ({ start: new Date(span.start).toISOString(), end: new Date(span.end).toISOString() })) };
+            answered.set(owner, calendars[id]);
         }
         return { status: 200, body: { kind: 'calendar#freeBusy', timeMin: new Date(from).toISOString(), timeMax: new Date(to).toISOString(), calendars } };
     }
@@ -737,84 +729,15 @@ const listHeader = (calendar: PimCollection, view: GoogleCalendar) => ({
     defaultReminders: []
 });
 
-function checkQuery(query: URLSearchParams, allowed: string[]): void {
-    for (const name of query.keys()) {
-        if (!allowed.includes(name)) {
-            throw invalid(`Invalid parameter: ${name}`);
-        }
-    }
-}
-
-function instantParam(value: unknown, name: string, fallback: number): number {
-    if (value === null || value === undefined) {
-        return fallback;
-    }
-    const parsed = typeof value === 'string' && /(Z|[+-]\d{2}:\d{2})$/.test(value) ? Date.parse(value) : NaN;
-    if (Number.isNaN(parsed)) {
-        throw invalid(`Invalid ${name}: an RFC 3339 time with an offset is required.`);
-    }
-    return parsed;
-}
-
-/** One page of a list (maxResults, pageToken) */
-function pageOf(request: Request, items: unknown[], key: string): Record<string, unknown> {
-    const size = request.query.has('maxResults') ? Number(request.query.get('maxResults')) : PAGE_DEFAULT;
-    if (!Number.isInteger(size) || size < 1) {
-        throw invalid('Invalid value for maxResults.');
-    }
-    const token = request.query.get('pageToken');
-    const offset = token === null ? 0 : Number(Buffer.from(token, 'base64url').toString('utf-8'));
-    if (!Number.isInteger(offset) || offset < 0) {
-        throw invalid('Invalid page token.');
-    }
-    const end = offset + Math.min(size, PAGE_MAX);
-    return { [key]: items.slice(offset, end), ...(end < items.length ? { nextPageToken: Buffer.from(String(end)).toString('base64url') } : {}) };
-}
-
-const syncToken = (calendar: string, seq: number) => Buffer.from(JSON.stringify({ c: calendar, s: seq })).toString('base64url');
-
-function readSyncToken(token: string): { c: string; s: number } | null {
-    try {
-        const state = JSON.parse(Buffer.from(token, 'base64url').toString('utf-8'));
-        return state && typeof state.c === 'string' && Number.isInteger(state.s) ? state : null;
-    } catch {
-        return null;
-    }
-}
-
 /**
  * Answers a Google Calendar request (its path starts with /calendar/v3/)
  */
-export async function handleGoogleCalendar(server: IMAPServer, provider: OAuthProvider, req: http.IncomingMessage, url: URL): Promise<Answer> {
-    try {
-        let segments: string[];
-        try {
-            segments = url.pathname
-                .replace(/^\/calendar\/v3\//, '')
-                .split('/')
-                .map(decodeURIComponent);
-        } catch {
-            throw invalid('Invalid escape in the path');
-        }
-        const token = /^Bearer\s+(\S+)$/i.exec(req.headers.authorization || '')?.[1];
-        const record = token ? provider.tokens.get(token) : undefined;
-        if (!record || provider.tokenProblem(record) || record.serviceAccount) {
-            throw new GmailError(401, 'Request had invalid authentication credentials.', 'UNAUTHENTICATED', 'authError');
-        }
-        const scopes = record.scope.filter(scope => READ_SCOPES.includes(scope));
-        if (!scopes.length) {
-            throw forbidden();
-        }
-        provider.emit('access', { via: 'google-calendar', client: record.clientId, user: record.user, result: 'ok', reason: null });
-        const body = await readRaw(req, BODY_LIMIT, () => new GmailError(413, 'Request payload size exceeds the limit', 'INVALID_ARGUMENT', 'uploadTooLarge'));
-        return server.withStore(server.getStore(record.user), () =>
-            new GoogleCalendar(server, record.user, scopes).route({ method: (req.method || 'GET').toUpperCase(), segments, query: url.searchParams, body })
-        );
-    } catch (err) {
-        req.resume();
-        if (err instanceof GmailError) {
-            return { status: err.code, body: err.body() };
-        }
-        throw err;
-    }
+export function handleGoogleCalendar(server: IMAPServer, provider: OAuthProvider, req: http.IncomingMessage, url: URL): Promise<Answer> {
+    return googleEntry(server, provider, req, url, {
+        prefix: /^\/calendar\/v3\//,
+        scopes: READ_SCOPES,
+        via: 'google-calendar',
+        bodyLimit: BODY_LIMIT,
+        view: (user, scopes) => new GoogleCalendar(server, user, scopes)
+    });
 }

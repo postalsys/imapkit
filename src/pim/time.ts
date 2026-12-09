@@ -3,6 +3,14 @@
  * instants in UTC). Zones are IANA names (and UTC), resolved with Intl, which every supported runtime has.
  */
 
+/**
+ * The instants a time window may name: a request outside this range is refused, so a far-off window can not make a
+ * recurring series expand for minutes (src/pim/recurrence.ts walks a series from its first occurrence)
+ */
+export const EARLIEST = Date.UTC(1900, 0, 1);
+export const LATEST = Date.UTC(2200, 0, 1);
+export const inRange = (instant: number) => instant >= EARLIEST && instant <= LATEST;
+
 export const isUtc = (zone: string) => /^(UTC|Etc\/UTC|GMT|Z)$/i.test(zone);
 
 /** The offset of a zone at an instant, in milliseconds (positive east of UTC); throws for an unknown zone */

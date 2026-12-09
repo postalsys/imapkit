@@ -18,6 +18,8 @@ import { googleUserinfo, handleGmail } from '../gmail/routes.js';
 import { handleGraph } from '../graph/routes.js';
 import { handlePubSub } from '../pubsub/routes.js';
 import { handleGoogleCalendar } from '../google/calendar.js';
+import { contactPhoto, handleGooglePeople, isPhotoPath } from '../google/people.js';
+import { handleGoogleTasks } from '../google/tasks.js';
 
 // a form of a mail client sign-in is small, larger bodies are refused
 const BODY_LIMIT = 64 * 1024;
@@ -216,6 +218,15 @@ function createOAuthServer(
             }
             if (url.pathname.startsWith('/calendar/v3/')) {
                 return sendAnswer(res, await handleGoogleCalendar(provider.server, provider, req, url));
+            }
+            if (/^\/v1\/(people|contactGroups)(\/|:|$)/.test(url.pathname)) {
+                return sendAnswer(res, await handleGooglePeople(provider.server, provider, req, url));
+            }
+            if (url.pathname.startsWith('/tasks/v1/')) {
+                return sendAnswer(res, await handleGoogleTasks(provider.server, provider, req, url));
+            }
+            if (method === 'GET' && isPhotoPath(url.pathname)) {
+                return sendAnswer(res, contactPhoto(provider.server, url.pathname));
             }
             switch (route) {
                 case 'GET /o/oauth2/v2/auth':
