@@ -28,6 +28,9 @@ export class XmlError extends Error {}
 
 const MAX_DEPTH = 32;
 const MAX_ELEMENTS = 20000;
+// per element, and namespace declarations per document: a DAV body has a handful of either
+const MAX_ATTRIBUTES = 64;
+const MAX_DECLARATIONS = 256;
 
 const ENTITIES: Record<string, string> = { lt: '<', gt: '>', amp: '&', apos: "'", quot: '"' };
 
@@ -40,7 +43,7 @@ function decode(text: string): string {
             }
             return String.fromCodePoint(code);
         }
-        if (!(ref in ENTITIES)) {
+        if (!Object.hasOwn(ENTITIES, ref)) {
             throw new XmlError('Undefined entity: ' + ref);
         }
         return ENTITIES[ref];
@@ -85,6 +88,7 @@ export function parseXml(source: string): XmlElement {
         }
     };
 
+    let declarations = 0;
     const element = (scope: Record<string, string>, depth: number): XmlElement => {
         if (depth > MAX_DEPTH || ++count > MAX_ELEMENTS) {
             throw new XmlError('The document is nested too deeply or is too large');
@@ -98,7 +102,7 @@ export function parseXml(source: string): XmlElement {
             throw new XmlError('Invalid element name');
         }
         pos += qname[0].length;
-        const raw: Record<string, string> = {};
+        const raw: Record<string, string> = Object.create(null);
         for (;;) {
             const space = /^\s*/.exec(source.slice(pos)) as RegExpExecArray;
             pos += space[0].length;
@@ -109,16 +113,21 @@ export function parseXml(source: string): XmlElement {
             if (!attr || !space[0]) {
                 throw new XmlError('Invalid attribute');
             }
+            if (Object.keys(raw).length >= MAX_ATTRIBUTES) {
+                throw new XmlError('Too many attributes');
+            }
             raw[attr[1]] = decode(attr[3] ?? attr[4] ?? '');
             pos += attr[0].length;
         }
-        const own = { ...scope };
-        for (const [name, value] of Object.entries(raw)) {
-            if (name === 'xmlns') {
-                own[''] = value;
-            } else if (name.startsWith('xmlns:')) {
-                own[name.slice(6)] = value;
-            }
+        // an element that declares no namespace shares its parent's scope, so a scope is copied only per declaring element
+        const declared = Object.keys(raw).filter(name => name === 'xmlns' || name.startsWith('xmlns:'));
+        declarations += declared.length;
+        if (declarations > MAX_DECLARATIONS) {
+            throw new XmlError('Too many namespace declarations');
+        }
+        const own: Record<string, string> = declared.length ? Object.assign(Object.create(null), scope) : scope;
+        for (const name of declared) {
+            own[name === 'xmlns' ? '' : name.slice(6)] = raw[name];
         }
         const resolve = (name: string, isAttr: boolean): { ns: string; local: string } => {
             const colon = name.indexOf(':');
@@ -126,7 +135,7 @@ export function parseXml(source: string): XmlElement {
                 return { ns: isAttr ? '' : own[''] || '', local: name };
             }
             const prefix = name.slice(0, colon);
-            if (!(prefix in own)) {
+            if (!Object.hasOwn(own, prefix)) {
                 throw new XmlError('Undeclared namespace prefix: ' + prefix);
             }
             return { ns: own[prefix], local: name.slice(colon + 1) };
@@ -188,7 +197,7 @@ export function parseXml(source: string): XmlElement {
     };
 
     skipMisc();
-    const root = element({ xml: 'http://www.w3.org/XML/1998/namespace' }, 0);
+    const root = element(Object.assign(Object.create(null), { xml: 'http://www.w3.org/XML/1998/namespace' }), 0);
     skipMisc();
     if (pos !== source.length) {
         throw new XmlError('Content after the document element');

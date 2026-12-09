@@ -51,14 +51,18 @@ export const OCCURRENCE_LIMIT = 1000;
 // periods one expansion walks at most, whatever the window: a daily series from 1900 to 2200 is about 110000
 const PERIOD_LIMIT = 200000;
 
-const integers = (value: string, min: number, max: number, name: string): number[] =>
-    value.split(',').map(part => {
-        const number = Number(part);
-        if (!Number.isInteger(number) || number < min || number > max || number === 0) {
-            throw new RecurrenceError(`${name} has an invalid value: ${part}`);
-        }
-        return number;
-    });
+// a BY list without repeats: a repeated value adds nothing but candidates to every period an expansion walks
+const integers = (value: string, min: number, max: number, name: string): number[] => [
+    ...new Set(
+        value.split(',').map(part => {
+            const number = Number(part);
+            if (!Number.isInteger(number) || number < min || number > max || number === 0) {
+                throw new RecurrenceError(`${name} has an invalid value: ${part}`);
+            }
+            return number;
+        })
+    )
+];
 
 /** An iCalendar date or date-time (20240501, 20240501T090000Z) as an instant */
 function readStamp(value: string): number {
@@ -112,7 +116,7 @@ export function parseRule(value: string): Rule {
                 rule.byMonth = integers(setting, 1, 12, name);
                 break;
             case 'BYDAY':
-                rule.byDay = setting.split(',').map(part => {
+                rule.byDay = [...new Set(setting.split(','))].map(part => {
                     const match = /^([+-]?[1-5])?(SU|MO|TU|WE|TH|FR|SA)$/.exec(part);
                     if (!match) {
                         throw new RecurrenceError(`BYDAY has an invalid value: ${part}`);

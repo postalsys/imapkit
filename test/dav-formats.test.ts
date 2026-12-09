@@ -4,6 +4,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert';
 import { XmlError, child, el, parseXml } from '../src/dav/xml.js';
+import { parseRule } from '../src/pim/recurrence.js';
 import {
     ICalError,
     contactFields,
@@ -232,5 +233,30 @@ describe('iCalendar and vCard', () => {
             contactFields(parseComponent('BEGIN:VCARD\r\nFN:\r\nBDAY:soon\r\nPHOTO;VALUE=uri:https://example.com/p.jpg\r\nEND:VCARD')).photo,
             undefined
         );
+    });
+});
+
+describe('XML limits', () => {
+    it('refuses a body that declares namespaces or attributes beyond what DAV needs', () => {
+        // 60 declarations on each of five elements: under the per-element cap, over the per-document one
+        const declaring = (n: number) => Array.from({ length: 60 }, (_, i) => `xmlns:a${n}x${i}="urn:x"`).join(' ');
+        const nested = `<d:propfind xmlns:d="DAV:">${[1, 2, 3, 4, 5].map(n => `<d:prop ${declaring(n)}/>`).join('')}</d:propfind>`;
+        assert.throws(() => parseXml(nested), /namespace declarations/);
+        const attributes = Array.from({ length: 70 }, (_, n) => `a${n}="1"`).join(' ');
+        assert.throws(() => parseXml(`<d:propfind xmlns:d="DAV:" ${attributes}/>`), /attributes/);
+        assert.throws(() => parseXml('<constructor:x/>'), /Undeclared namespace prefix/);
+        assert.throws(() => parseXml('<x>&constructor;</x>'), /Undefined entity/);
+        // children of a declaring element see its namespaces without a copy of their own
+        const root = parseXml('<d:multistatus xmlns:d="DAV:"><d:response><d:href>/a</d:href></d:response></d:multistatus>');
+        assert.strictEqual(root.ns, 'DAV:');
+    });
+});
+
+describe('recurrence BY lists', () => {
+    it('drops repeated values', () => {
+        const rule = parseRule('FREQ=YEARLY;BYMONTH=1,1,1,2;BYMONTHDAY=5,5;BYDAY=MO,MO');
+        assert.deepStrictEqual(rule.byMonth, [1, 2]);
+        assert.deepStrictEqual(rule.byMonthDay, [5]);
+        assert.strictEqual(rule.byDay?.length, 1);
     });
 });
