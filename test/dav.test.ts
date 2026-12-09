@@ -245,6 +245,34 @@ describe('CalDAV and CardDAV', () => {
         assert.match(text, /RECURRENCE-ID:20240708T150000Z/);
         assert.match(text, /SUMMARY:Sync moved again/);
         assert.doesNotMatch(text, /EXDATE/);
+        // calendar-data with expand: each instance in the window a VEVENT of its own, in UTC, without the rule
+        const expanded = await dav.report(
+            path,
+            `<c:calendar-query ${NS_ATTRS}><d:prop><c:calendar-data><c:expand start="20240701T000000Z" end="20240716T000000Z"/></c:calendar-data></d:prop><c:filter><c:comp-filter name="VCALENDAR"><c:comp-filter name="VEVENT"><c:prop-filter name="UID"><c:text-match collation="i;octet">weekly@test</c:text-match></c:prop-filter></c:comp-filter></c:comp-filter></c:filter></c:calendar-query>`
+        );
+        const instances = (textOf(expanded[0].props['calendar-data']) || '').split('BEGIN:VEVENT').slice(1);
+        assert.deepStrictEqual(
+            instances.map(entry => [/RECURRENCE-ID:(\S+)/.exec(entry)?.[1], /DTSTART:(\S+)/.exec(entry)?.[1], /SUMMARY:(.+)/.exec(entry)?.[1].trim()]),
+            [
+                ['20240701T150000Z', '20240701T150000Z', 'Sync'],
+                ['20240715T150000Z', '20240715T150000Z', 'Sync'],
+                ['20240708T150000Z', '20240709T090000Z', 'Sync moved again']
+            ]
+        );
+        assert.ok(instances.every(entry => !/RRULE|EXDATE/.test(entry)));
+        // a single event outside the window expands to nothing, and expand needs both ends
+        const lunch = await dav.report(
+            path,
+            `<c:calendar-multiget ${NS_ATTRS}><d:prop><c:calendar-data><c:expand start="20240701T000000Z" end="20240702T000000Z"/></c:calendar-data></d:prop><d:href>${path}${other.id}.ics</d:href></c:calendar-multiget>`
+        );
+        assert.doesNotMatch(textOf(lunch[0].props['calendar-data']) || '', /BEGIN:VEVENT/);
+        await assert.rejects(
+            dav.report(
+                path,
+                `<c:calendar-multiget ${NS_ATTRS}><d:prop><c:calendar-data><c:expand start="20240701T000000Z"/></c:calendar-data></d:prop><d:href>${path}${other.id}.ics</d:href></c:calendar-multiget>`
+            ),
+            (err: DavError) => err.davStatus === 400
+        );
         // a write without the override removes the exception
         await dav.put(path + 'weekly.ics', EVENT('weekly@test', 'Sync', '20240701T150000Z', '20240701T153000Z', ['RRULE:FREQ=WEEKLY;COUNT=4']), ICS);
         assert.strictEqual(control.pimItems(calendar.id).filter((entry: any) => entry.data.seriesId).length, 0);

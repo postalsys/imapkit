@@ -20,7 +20,7 @@ import crypto from 'node:crypto';
 import type { IMAPServer } from '../server.js';
 import { isLoopback, readRaw, safeEqual } from '../rest.js';
 import { PimStore, type CollectionKind, type PimCollection, type PimItem } from '../pim/store.js';
-import { expand, parseSeries } from '../pim/recurrence.js';
+import { OCCURRENCE_LIMIT, expand, parseSeries } from '../pim/recurrence.js';
 import { inRange, seriesZone } from '../pim/time.js';
 import { NS, NS_ATTRS, XML_DECL, XmlError, child, childrenOf, el, escapeXml, parseXml, prefixed, type XmlElement } from './xml.js';
 import {
@@ -30,6 +30,7 @@ import {
     TASK_KEYS,
     calendarLines,
     cardValues,
+    componentLines,
     contactFields,
     contactLines,
     eventFields,
@@ -403,7 +404,10 @@ class DavView {
         const found: string[] = [];
         const missing: string[] = [];
         for (const entry of asked) {
-            const value = this.property(resource, entry.ns, entry.name);
+            const expandTo = entry.ns === NS.c && entry.name === 'calendar-data' && resource.type === 'object' ? child(entry, NS.c, 'expand') : undefined;
+            const value = expandTo
+                ? this.expandedData((resource as Resource & { type: 'object' }).item, expandTo)
+                : this.property(resource, entry.ns, entry.name);
             if (value !== undefined) {
                 found.push(value);
             } else if (wanted) {
@@ -411,6 +415,63 @@ class DavView {
             }
         }
         return propResponse(resource.href, found, missing);
+    }
+
+    /**
+     * calendar-data with expand (RFC 4791 section 9.6.5): the instances of an event that overlap the window, each a
+     * VEVENT of its own with a RECURRENCE-ID and its times in UTC, and no recurrence rule left. A task is as it is
+     */
+    expandedData(item: PimItem, window: XmlElement): string | undefined {
+        if (item.kind === 'contact') {
+            return undefined;
+        }
+        const from = rangeInstant(window.attrs.start, 'start');
+        const to = rangeInstant(window.attrs.end, 'end');
+        if (from === undefined || to === undefined || to <= from) {
+            throw new DavError(400, 'expand needs a start and an end after it', el(NS.c, 'valid-filter'));
+        }
+        if (item.kind === 'task') {
+            return el(NS.c, 'calendar-data', escapeXml(this.text(item)));
+        }
+        const events = parseComponent(this.text(item)).components.filter(component => component.name === 'VEVENT');
+        const master = events.find(component => !findProperties(component, 'RECURRENCE-ID').length);
+        const overlaps = (start: number, end: number) => start < to && Math.max(end, start + 1) > from;
+        const allDay = !!item.data.allDay;
+        const stamp = (instant: number) => (allDay ? `;VALUE=DATE:${utcStamp(instant).slice(0, 8)}` : `:${utcStamp(instant)}`);
+        const instance = (component: Component, start: number, end: number, recurrenceId?: number): string[] => {
+            const kept = component.props.filter(entry => !TIMING.has(entry.name));
+            const times = [`DTSTART${stamp(start)}`, `DTEND${stamp(end)}`];
+            if (recurrenceId !== undefined) {
+                times.unshift(`RECURRENCE-ID${stamp(recurrenceId)}`);
+            }
+            const lines = componentLines({ ...component, props: kept });
+            return [lines[0], ...times, ...lines.slice(1)];
+        };
+        const out: string[] = [];
+        const start = Date.parse(item.data.start);
+        const end = Date.parse(item.data.end);
+        if (master && item.data.recurrence) {
+            let occurrences: { start: number; end: number }[];
+            try {
+                occurrences = expand(parseSeries(item.data.recurrence), start, end, from, to, OCCURRENCE_LIMIT, seriesZone(item));
+            } catch {
+                occurrences = overlaps(start, end) ? [{ start, end }] : [];
+            }
+            for (const occurrence of occurrences) {
+                out.push(...instance(master, occurrence.start, occurrence.end, occurrence.start));
+            }
+        } else if (master && overlaps(start, end)) {
+            out.push(...instance(master, start, end));
+        }
+        for (const override of events.filter(component => component !== master)) {
+            const fields = eventFields(override, this.user);
+            const at = (readTime(findProperties(override, 'RECURRENCE-ID')[0]) as { instant: number }).instant;
+            const [overrideStart, overrideEnd] = [Date.parse(fields.start), Date.parse(fields.end)];
+            if (overlaps(overrideStart, overrideEnd)) {
+                out.push(...instance(override, overrideStart, overrideEnd, at));
+            }
+        }
+        return el(NS.c, 'calendar-data', escapeXml(serialize(calendarLines(out))));
     }
 
     children(resource: Resource): Resource[] {
@@ -932,6 +993,9 @@ class DavView {
         return { status: 207, body: multistatus(responses, `<d:sync-token>${escapeXml(this.syncToken(collection))}</d:sync-token>`) };
     }
 }
+
+/** The properties of a component an expanded instance writes anew */
+const TIMING = new Set(['DTSTART', 'DTEND', 'DURATION', 'RRULE', 'RDATE', 'EXRULE', 'EXDATE', 'RECURRENCE-ID']);
 
 const ALLPROP: [string, string][] = [
     [NS.d, 'resourcetype'],

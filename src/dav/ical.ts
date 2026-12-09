@@ -156,6 +156,22 @@ function fold(line: string): string {
 
 export const serialize = (lines: string[]) => lines.map(fold).join('\r\n') + '\r\n';
 
+const paramValue = (value: string) => (/[;:,"]/.test(value) ? `"${value.replace(/"/g, '')}"` : value);
+
+/** A parsed component as content lines again (its properties as they were read, parameters quoted where needed) */
+export function componentLines(component: Component): string[] {
+    const lines = [`BEGIN:${component.name}`];
+    for (const entry of component.props) {
+        const params = Object.entries(entry.params).map(([key, value]) => `;${key}=${paramValue(value)}`);
+        lines.push(`${entry.name}${params.join('')}:${entry.value}`);
+    }
+    for (const inner of component.components) {
+        lines.push(...componentLines(inner));
+    }
+    lines.push(`END:${component.name}`);
+    return lines;
+}
+
 // -- times
 
 /** A DATE or DATE-TIME property as an instant: UTC (Z), with a TZID, floating (read as UTC) or a date */
@@ -388,15 +404,14 @@ export function eventLines(
             lines.push(line);
         }
     }
-    const param = (value: string) => (/[;:,"]/.test(value) ? `"${value.replace(/"/g, '')}"` : value);
     if (data.organizer) {
-        lines.push(`ORGANIZER${data.organizer.name ? `;CN=${param(data.organizer.name)}` : ''}:mailto:${data.organizer.address}`);
+        lines.push(`ORGANIZER${data.organizer.name ? `;CN=${paramValue(data.organizer.name)}` : ''}:mailto:${data.organizer.address}`);
     }
     for (const entry of data.attendees || []) {
         const role = entry.role === 'optional' ? 'OPT-PARTICIPANT' : entry.role === 'resource' ? 'NON-PARTICIPANT' : 'REQ-PARTICIPANT';
         const cutype = entry.role === 'resource' ? ';CUTYPE=RESOURCE' : '';
         lines.push(
-            `ATTENDEE${entry.name ? `;CN=${param(entry.name)}` : ''};ROLE=${role}${cutype};PARTSTAT=${PARTSTAT_OUT[entry.response] || 'NEEDS-ACTION'}:mailto:${entry.address}`
+            `ATTENDEE${entry.name ? `;CN=${paramValue(entry.name)}` : ''};ROLE=${role}${cutype};PARTSTAT=${PARTSTAT_OUT[entry.response] || 'NEEDS-ACTION'}:mailto:${entry.address}`
         );
     }
     if (typeof data.reminder === 'number') {
