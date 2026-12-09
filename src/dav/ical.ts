@@ -7,7 +7,8 @@
  */
 
 import { parseSeries, seriesLines } from '../pim/recurrence.js';
-import { wallToInstant } from '../pim/time.js';
+import { wallToInstant, zoneOffset } from '../pim/time.js';
+import { localStamp, vtimezoneLines, writableZone } from './timezone.js';
 
 export interface Property {
     name: string;
@@ -342,21 +343,27 @@ function recurrenceLines(vevent: Component): string[] | null {
     }
 }
 
-const timeLine = (name: string, iso: string, allDay: boolean) =>
-    allDay ? `${name};VALUE=DATE:${dateStamp(Date.parse(iso))}` : `${name}:${utcStamp(Date.parse(iso))}`;
+/** A DATE, a DATE-TIME in a zone the event names (with its VTIMEZONE, see calendarLines), or one in UTC */
+function timeLine(name: string, iso: string, allDay: boolean, zone?: unknown): string {
+    const instant = Date.parse(iso);
+    if (allDay) {
+        return `${name};VALUE=DATE:${dateStamp(instant)}`;
+    }
+    return writableZone(zone) ? `${name};TZID=${zone}:${localStamp(instant + zoneOffset(instant, zone))}` : `${name}:${utcStamp(instant)}`;
+}
 
 /** A VEVENT written from store fields; `recurrenceId` makes it an override of a series instance */
 export function eventLines(
     data: Record<string, any>,
     uid: string,
     stampTime: string,
-    options: { recurrenceId?: string; skipExdates?: Set<string> } = {}
+    options: { recurrenceId?: string; seriesZone?: string; skipExdates?: Set<string> } = {}
 ): string[] {
     const lines = ['BEGIN:VEVENT', `UID:${uid}`, `DTSTAMP:${utcStamp(Date.parse(stampTime))}`];
     if (options.recurrenceId) {
-        lines.push(timeLine('RECURRENCE-ID', options.recurrenceId, !!data.allDay));
+        lines.push(timeLine('RECURRENCE-ID', options.recurrenceId, !!data.allDay, options.seriesZone ?? data.timeZone));
     }
-    lines.push(timeLine('DTSTART', data.start, !!data.allDay), timeLine('DTEND', data.end, !!data.allDay));
+    lines.push(timeLine('DTSTART', data.start, !!data.allDay, data.timeZone), timeLine('DTEND', data.end, !!data.allDay, data.timeZone));
     lines.push(`SUMMARY:${escapeText(data.title || '')}`);
     if (data.description) {
         lines.push(`DESCRIPTION:${escapeText(data.description)}`);
@@ -399,7 +406,19 @@ export function eventLines(
     return lines;
 }
 
-export const calendarLines = (body: string[]) => ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//ImapKit//CalDAV//EN', ...body, 'END:VCALENDAR'];
+/** A VCALENDAR around components, with a VTIMEZONE for every zone a TZID of theirs names */
+export function calendarLines(body: string[]): string[] {
+    // the earliest year each zone is used in, which its VTIMEZONE covers from
+    const zones = new Map<string, number>();
+    for (const line of body) {
+        const match = /^[A-Z-]+;TZID=([^:;]+):(\d{4})/.exec(line);
+        if (match) {
+            zones.set(match[1], Math.min(zones.get(match[1]) ?? Infinity, Number(match[2])));
+        }
+    }
+    const timezones = [...zones].flatMap(([zone, year]) => vtimezoneLines(zone, year));
+    return ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//ImapKit//CalDAV//EN', ...timezones, ...body, 'END:VCALENDAR'];
+}
 
 // -- tasks
 

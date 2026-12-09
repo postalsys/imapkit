@@ -285,7 +285,12 @@ class DavView {
         const skip = new Set(exceptions.map(entry => utcStamp(Date.parse(entry.data.originalStart))));
         const lines = eventLines(item.data, this.uidOf(item), item.updated, { skipExdates: skip });
         for (const exception of exceptions) {
-            lines.push(...eventLines(exception.data, this.uidOf(item), exception.updated, { recurrenceId: exception.data.originalStart }));
+            lines.push(
+                ...eventLines(exception.data, this.uidOf(item), exception.updated, {
+                    recurrenceId: exception.data.originalStart,
+                    seriesZone: item.data.timeZone
+                })
+            );
         }
         return serialize(calendarLines(lines));
     }

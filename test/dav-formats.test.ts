@@ -5,8 +5,10 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert';
 import { XmlError, child, el, parseXml } from '../src/dav/xml.js';
 import { parseRule } from '../src/pim/recurrence.js';
+import { vtimezoneLines, writableZone } from '../src/dav/timezone.js';
 import {
     ICalError,
+    calendarLines,
     contactFields,
     contactLines,
     escapeText,
@@ -258,5 +260,44 @@ describe('recurrence BY lists', () => {
         assert.deepStrictEqual(rule.byMonth, [1, 2]);
         assert.deepStrictEqual(rule.byMonthDay, [5]);
         assert.strictEqual(rule.byDay?.length, 1);
+    });
+});
+
+describe('time zones of written events', () => {
+    it('writes an event in its zone with a VTIMEZONE whose rules give the offsets Intl gives', () => {
+        const data = { title: 'Standup', start: '2025-01-15T07:00:00.000Z', end: '2025-01-15T07:30:00.000Z', timeZone: 'Europe/Tallinn' };
+        const lines = calendarLines(eventLines(data, 'u1', '2025-01-01T00:00:00Z'));
+        assert.ok(lines.includes('DTSTART;TZID=Europe/Tallinn:20250115T090000'));
+        assert.ok(lines.includes('DTEND;TZID=Europe/Tallinn:20250115T093000'));
+        const timezone = parseComponent(serialize(lines)).components.find(component => component.name === 'VTIMEZONE')!;
+        assert.deepStrictEqual(
+            timezone.components.map(component => [component.name, component.props.find(entry => entry.name === 'RRULE')?.value]),
+            [
+                ['DAYLIGHT', 'FREQ=YEARLY;BYMONTH=3;BYDAY=-1SU'],
+                ['STANDARD', 'FREQ=YEARLY;BYMONTH=10;BYDAY=-1SU']
+            ]
+        );
+        // read back to the same instants
+        const read = eventFields(
+            parseComponent(serialize(lines)).components.find(component => component.name === 'VEVENT')!,
+            'a@example.com'
+        );
+        assert.strictEqual(read.start, data.start);
+        assert.strictEqual(read.timeZone, 'Europe/Tallinn');
+        // UTC, all-day and a zone a TZID can not carry stay as they were
+        assert.ok(eventLines({ ...data, timeZone: 'UTC' }, 'u1', data.start).includes('DTSTART:20250115T070000Z'));
+        assert.ok(eventLines({ ...data, timeZone: 'Nowhere/Land' }, 'u1', data.start).includes('DTSTART:20250115T070000Z'));
+        assert.ok(!calendarLines(eventLines({ ...data, timeZone: 'UTC' }, 'u1', data.start)).includes('BEGIN:VTIMEZONE'));
+        assert.strictEqual(writableZone('Europe/Tallinn;X=1'), false);
+    });
+
+    it('writes a zone without changes, or with irregular ones, as the offsets themselves', () => {
+        const kolkata = vtimezoneLines('Asia/Kolkata', 2025);
+        assert.deepStrictEqual(kolkata.slice(2, 5), ['BEGIN:STANDARD', 'DTSTART:19700101T000000', 'TZOFFSETFROM:+0530']);
+        assert.ok(!kolkata.some(line => line.startsWith('RRULE')));
+        // Casablanca leaves daylight saving for Ramadan, on dates no yearly rule names
+        const casablanca = vtimezoneLines('Africa/Casablanca', 2025);
+        assert.ok(!casablanca.some(line => line.startsWith('RRULE')));
+        assert.ok(casablanca.filter(line => line.startsWith('DTSTART:')).length > 4);
     });
 });
