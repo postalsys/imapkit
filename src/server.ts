@@ -23,6 +23,7 @@ import { createJournal } from './journal.js';
 import { attachChangeLog } from './change-log.js';
 import { trackMailboxIds } from './oauth/mailbox-ids.js';
 import { deliverNotifications } from './graph/subscriptions.js';
+import { registerPimControl } from './pim/store.js';
 import { PubSub } from './pubsub/pubsub.js';
 import { publishGmailChanges } from './gmail/routes.js';
 import { SmtpScript } from './smtp-script.js';
@@ -390,6 +391,7 @@ class IMAPServer extends Stream {
         if (microsoft) {
             deliverNotifications(this);
         }
+
         this.pubsub = google ? new PubSub({ pullWait: this.options.oauth && this.options.oauth.pubsubPullWait }) : null;
         if (this.pubsub) {
             publishGmailChanges(this);
@@ -413,6 +415,10 @@ class IMAPServer extends Stream {
 
         // plugins register their control operations
         this.control = new Control(this);
+        // calendars, contacts and tasks Microsoft Graph shows (src/pim/store.ts)
+        if (this.options.oauth && this.options.oauth.microsoft) {
+            registerPimControl(this);
+        }
         // registers its control operations too, so it exists only with the option
         this.oauth = this.options.oauth ? new OAuthProvider(this, this.options.oauth) : null;
         this.oauthServer = null;

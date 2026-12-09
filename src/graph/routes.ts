@@ -15,7 +15,7 @@ import type { IMAPServer } from '../server.js';
 import type { OAuthProvider } from '../oauth/provider.js';
 import { readRaw } from '../rest.js';
 import { GraphView, ROOT_ID } from './view.js';
-import { attachmentParts, attachmentResource, graphTime, messageResource, parseAttachmentId, select } from './resource.js';
+import { attachmentParts, attachmentResource, messageResource, parseAttachmentId, select } from './resource.js';
 import { FilterError, matches, parseFilter } from './filter.js';
 import { decodedBody } from '../gmail/resource.js';
 import { composeMessage } from './compose.js';
@@ -23,12 +23,11 @@ import { SubscriptionError, createSubscription, deleteSubscription, getSubscript
 import type { MailStore } from '../mail-store.js';
 import { deliverToLocalRecipients, recipientsOf, withoutBcc } from '../oauth/deliver.js';
 import type { Mailbox, Message } from '../types.js';
+import { PIM_ROOTS, pimPermissions, routePim, type PimPermissions } from './pim.js';
+import { GRAPH_ORIGIN, PAGE_DEFAULT, PAGE_MAX, GraphError, badRequest, accessDenied, itemNotFound, readJson, type Answer, type Request } from './http.js';
 
-const GRAPH_ORIGIN = 'https://graph.microsoft.com';
 // Graph refuses a request body larger than 4 MB (large uploads go through upload sessions)
 const BODY_LIMIT = 4 * 1024 * 1024;
-const PAGE_DEFAULT = 10;
-const PAGE_MAX = 1000;
 
 const READ_SCOPES = ['Mail.Read', 'Mail.ReadWrite', 'Mail.ReadBasic', '.default'];
 const WRITE_SCOPES = ['Mail.ReadWrite', '.default'];
@@ -38,6 +37,8 @@ const BATCH_MAX = 20;
 
 /** What the scopes of a token allow */
 interface Permissions {
+    /** calendars, contacts and To Do (src/graph/pim.ts), from scopes of their own */
+    pim: PimPermissions;
     read: boolean;
     write: boolean;
     send: boolean;
@@ -53,55 +54,6 @@ const searchable = (resource: Record<string, unknown>): string =>
     [resource.subject, (resource.body as { content?: string } | undefined)?.content ?? '', JSON.stringify(resource.from), JSON.stringify(resource.toRecipients)]
         .join('\n')
         .toLowerCase();
-
-export class GraphError extends Error {
-    status: number;
-    code: string;
-    constructor(status: number, code: string, message: string) {
-        super(message);
-        this.status = status;
-        this.code = code;
-    }
-    body(): Record<string, unknown> {
-        return { error: { code: this.code, message: this.message, innerError: { date: graphTime(new Date()) } } };
-    }
-}
-
-const badRequest = (message: string, code = 'BadRequest') => new GraphError(400, code, message);
-const accessDenied = () => new GraphError(403, 'ErrorAccessDenied', 'Access is denied. Check credentials and try again.');
-const itemNotFound = () => new GraphError(404, 'ErrorItemNotFound', 'The specified object was not found in the store.');
-
-interface Answer {
-    status: number;
-    body?: unknown;
-    raw?: Buffer | undefined;
-    contentType?: string | undefined;
-}
-
-interface Request {
-    method: string;
-    segments: string[];
-    query: URLSearchParams;
-    body: Buffer;
-    contentType: string;
-    prefer: string;
-    path: string;
-}
-
-function readJson(request: Request): Record<string, any> {
-    if (!request.body.length) {
-        return {};
-    }
-    try {
-        const parsed = JSON.parse(request.body.toString('utf-8'));
-        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-            throw new Error('not an object');
-        }
-        return parsed;
-    } catch {
-        throw badRequest('Unable to read JSON request payload.', 'BadRequest');
-    }
-}
 
 class GraphApi {
     server: IMAPServer;
@@ -600,6 +552,9 @@ function dispatch(server: IMAPServer, user: string, permissions: Permissions, re
     } else {
         throw badRequest(`Resource not found for the segment '${segments[0]}'.`);
     }
+    if (PIM_ROOTS.includes(rest[0])) {
+        return routePim(server, user, permissions.pim, { ...request, segments: rest });
+    }
     if (!permissions.read && !(request.method === 'POST' && rest.join('/') === 'sendMail')) {
         throw accessDenied();
     }
@@ -722,9 +677,10 @@ export async function handleGraph(server: IMAPServer, provider: OAuthProvider, r
             read: scopes.some(scope => READ_SCOPES.includes(scope)),
             write: scopes.some(scope => WRITE_SCOPES.includes(scope)),
             send: scopes.some(scope => SEND_SCOPES.includes(scope)),
-            basicOnly: !scopes.some(scope => READ_SCOPES.includes(scope) && scope !== 'Mail.ReadBasic')
+            basicOnly: !scopes.some(scope => READ_SCOPES.includes(scope) && scope !== 'Mail.ReadBasic'),
+            pim: pimPermissions(scopes)
         };
-        if (!permissions.read && !permissions.send) {
+        if (!permissions.read && !permissions.send && !Object.values(permissions.pim).some(Boolean)) {
             throw accessDenied();
         }
         provider.emit('access', { via: 'graph', client: record.clientId, user: record.user, result: 'ok', reason: null });
