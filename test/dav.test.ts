@@ -278,6 +278,91 @@ describe('CalDAV and CardDAV', () => {
         assert.strictEqual(control.pimItems(calendar.id).filter((entry: any) => entry.data.seriesId).length, 0);
     });
 
+    it('keeps managed attachments (RFC 8607) of events, readable by URL and gone with their last reference', async () => {
+        const control = server.control.account('alice@example.com');
+        const calendar = (control.pimCollections('calendar') as { id: string }[])[0];
+        const path = `/dav/calendars/alice@example.com/${calendar.id}/`;
+        const options = await raw(path, { method: 'OPTIONS' });
+        assert.match(options.headers.get('dav') || '', /calendar-managed-attachments/);
+        let res = await raw(path + 'files.ics', {
+            method: 'PUT',
+            body: EVENT('files@test', 'Files', '20240701T080000Z', '20240701T090000Z'),
+            headers: { 'Content-Type': ICS }
+        });
+        assert.strictEqual(res.status, 201);
+        let etag = res.headers.get('etag') || '';
+        const add = (name: string, content: string, extra: Record<string, string> = {}) =>
+            raw(path + 'files.ics?action=attachment-add', {
+                method: 'POST',
+                body: content,
+                headers: { 'Content-Type': 'text/plain; charset=utf-8', 'Content-Disposition': `attachment;filename=${encodeURIComponent(name)}`, ...extra }
+            });
+        // a stale ETag is refused, the current one adds the file
+        assert.strictEqual((await add('notes.txt', 'hello', { 'If-Match': '"0"' })).status, 412);
+        res = await add('agenda ä.txt', 'hello world', { 'If-Match': etag });
+        assert.strictEqual(res.status, 201);
+        const id = res.headers.get('cal-managed-id') || '';
+        assert.match(id, /^[0-9a-f]{32}$/);
+        assert.notStrictEqual(res.headers.get('etag'), etag);
+        etag = res.headers.get('etag') || '';
+        let text = await (await raw(path + 'files.ics')).text();
+        const attach = /ATTACH;([^\r\n]+(?:\r\n [^\r\n]+)*)/.exec(text)![1].replace(/\r\n /g, '');
+        assert.match(attach, new RegExp(`MANAGED-ID=${id}`));
+        assert.match(attach, /FMTTYPE=text\/plain;SIZE=11;FILENAME=agenda ä\.txt/);
+        const url = attach.slice(attach.indexOf(':http') + 1);
+        assert.strictEqual(new URL(url).pathname, `/dav/attachments/alice@example.com/${id}`);
+        // stored with the event, so other views keep it
+        const item = (control.pimItems(calendar.id) as { data: Record<string, any> }[]).find(entry => entry.data.uid === 'files@test')!;
+        assert.deepStrictEqual(
+            item.data.attachments.map((file: any) => [file.id, file.filename, file.size]),
+            [[id, 'agenda ä.txt', 11]]
+        );
+        // any login of the server reads it, none other
+        const file = await raw(new URL(url).pathname, { user: 'bob@example.com' });
+        assert.strictEqual(file.status, 200);
+        assert.strictEqual(await file.text(), 'hello world');
+        assert.strictEqual(file.headers.get('content-type'), 'text/plain');
+        assert.match(file.headers.get('content-disposition') || '', /^attachment; filename\*=UTF-8''agenda%20%C3%A4\.txt$/);
+        assert.strictEqual((await raw(new URL(url).pathname, { user: '' })).status, 401);
+        assert.strictEqual((await raw(`/dav/attachments/alice@example.com/${'0'.repeat(32)}`)).status, 404);
+        // update replaces the content under the same id
+        res = await raw(path + `files.ics?action=attachment-update&managed-id=${id}`, {
+            method: 'POST',
+            body: 'new',
+            headers: { 'Content-Type': 'text/markdown' }
+        });
+        assert.strictEqual(res.status, 204);
+        assert.strictEqual(await (await raw(new URL(url).pathname)).text(), 'new');
+        assert.match((await (await raw(path + 'files.ics')).text()).replace(/\r\n /g, ''), /FMTTYPE=text\/markdown;SIZE=3;FILENAME=agenda ä\.txt/);
+        // an unknown managed id, a rid, an unknown action and a contact are refused
+        assert.strictEqual((await raw(path + 'files.ics?action=attachment-remove&managed-id=nope', { method: 'POST' })).status, 403);
+        assert.strictEqual((await raw(path + 'files.ics?action=attachment-add&rid=20240701T080000Z', { method: 'POST', body: 'x' })).status, 403);
+        assert.strictEqual((await raw(path + 'files.ics?action=rename', { method: 'POST' })).status, 400);
+        // a PUT may keep the ATTACH it was given, but not name a file the server does not keep
+        text = await (await raw(path + 'files.ics')).text();
+        assert.strictEqual(
+            (await raw(path + 'files.ics', { method: 'PUT', body: text.replace('SUMMARY:Files', 'SUMMARY:Files 2'), headers: { 'Content-Type': ICS } })).status,
+            204
+        );
+        const forged = text.replace(new RegExp(id, 'g'), 'f'.repeat(32));
+        res = await raw(path + 'other.ics', { method: 'PUT', body: forged.replace(/files@test/g, 'other@test'), headers: { 'Content-Type': ICS } });
+        assert.strictEqual(res.status, 403);
+        assert.match(await res.text(), /valid-managed-id/);
+        // removing the last reference drops the file
+        res = await raw(path + `files.ics?action=attachment-remove&managed-id=${id}`, { method: 'POST' });
+        assert.strictEqual(res.status, 204);
+        assert.doesNotMatch(await (await raw(path + 'files.ics')).text(), /ATTACH/);
+        assert.strictEqual((await raw(new URL(url).pathname)).status, 404);
+        // and so does deleting the resource
+        res = await add('again.txt', 'again');
+        const again = res.headers.get('cal-managed-id');
+        assert.strictEqual((await raw(path + 'files.ics', { method: 'DELETE' })).status, 204);
+        assert.strictEqual((await raw(`/dav/attachments/alice@example.com/${again}`)).status, 404);
+        // properties of the limits
+        const props = await client().propfind(path, ['c:max-attachment-size', 'c:max-attachments-per-resource'], 0);
+        assert.strictEqual(textOf(props[0].props['max-attachment-size']), String(8 * 1024 * 1024));
+    });
+
     it('keeps task lists made with MKCALENDAR VTODO, and tasks in them', async () => {
         const dav = client();
         const href = '/dav/calendars/alice@example.com/chores/';
@@ -496,7 +581,9 @@ describe('CalDAV and CardDAV', () => {
             412
         );
         assert.strictEqual((await raw(home + 'team/', { method: 'GET' })).status, 405);
-        assert.strictEqual((await raw(home + 'team/edge.ics', { method: 'POST' })).status, 405);
+        // a POST without an attachment action, and one to a collection
+        assert.strictEqual((await raw(home + 'team/edge.ics', { method: 'POST' })).status, 400);
+        assert.strictEqual((await raw(home + 'team/', { method: 'POST' })).status, 405);
         assert.strictEqual((await raw(home, { method: 'DELETE' })).status, 403);
         assert.strictEqual((await raw(home + 'team/missing.ics', { method: 'GET' })).status, 404);
         const invalid = [

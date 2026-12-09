@@ -220,6 +220,26 @@ export function readDuration(value: string): number | null {
     return sign === '-' ? -total : total;
 }
 
+// -- managed attachments (RFC 8607, src/dav/attachments.ts)
+
+/** The ATTACH properties of a component that name a file the server keeps (MANAGED-ID), as store fields */
+export function managedAttachments(component: Component): Record<string, any>[] {
+    return props(component, 'ATTACH')
+        .filter(entry => entry.params['MANAGED-ID'])
+        .map(entry => ({
+            id: entry.params['MANAGED-ID'],
+            url: entry.value,
+            filename: entry.params.FILENAME || 'attachment',
+            contentType: entry.params.FMTTYPE || 'application/octet-stream',
+            size: Number(entry.params.SIZE) || 0
+        }));
+}
+
+export const attachLine = (entry: Record<string, any>) =>
+    `ATTACH;MANAGED-ID=${paramValue(String(entry.id))};FMTTYPE=${paramValue(String(entry.contentType))};SIZE=${Number(entry.size) || 0};FILENAME=${paramValue(String(entry.filename))}:${entry.url}`;
+
+const attachLines = (data: Record<string, any>) => (Array.isArray(data.attachments) ? data.attachments.map(attachLine) : []);
+
 // -- events
 
 const PARTSTAT_IN: Record<string, string> = { ACCEPTED: 'accepted', DECLINED: 'declined', TENTATIVE: 'tentativelyAccepted', 'NEEDS-ACTION': 'notResponded' };
@@ -250,7 +270,8 @@ export const EVENT_KEYS = [
     'sensitivity',
     'reminder',
     'cancelled',
-    'categories'
+    'categories',
+    'attachments'
 ];
 
 const mailto = (value: string) =>
@@ -325,6 +346,10 @@ export function eventFields(vevent: Component, user: string): Record<string, any
         if (self) {
             data.response = self.response;
         }
+    }
+    const attachments = managedAttachments(vevent);
+    if (attachments.length) {
+        data.attachments = attachments;
     }
     const alarm = vevent.components.find(component => component.name === 'VALARM');
     const trigger = alarm && prop(alarm, 'TRIGGER');
@@ -414,6 +439,7 @@ export function eventLines(
             `ATTENDEE${entry.name ? `;CN=${paramValue(entry.name)}` : ''};ROLE=${role}${cutype};PARTSTAT=${PARTSTAT_OUT[entry.response] || 'NEEDS-ACTION'}:mailto:${entry.address}`
         );
     }
+    lines.push(...attachLines(data));
     if (typeof data.reminder === 'number') {
         lines.push('BEGIN:VALARM', 'ACTION:DISPLAY', 'DESCRIPTION:Reminder', `TRIGGER:-PT${data.reminder}M`, 'END:VALARM');
     }
@@ -437,7 +463,7 @@ export function calendarLines(body: string[]): string[] {
 
 // -- tasks
 
-export const TASK_KEYS = ['uid', 'title', 'notes', 'status', 'due', 'completed', 'importance', 'categories'];
+export const TASK_KEYS = ['uid', 'title', 'notes', 'status', 'due', 'completed', 'importance', 'categories', 'attachments'];
 
 const STATUS_IN: Record<string, string> = { 'NEEDS-ACTION': 'notStarted', 'IN-PROCESS': 'inProgress', COMPLETED: 'completed', CANCELLED: 'deferred' };
 const STATUS_OUT: Record<string, string> = {
@@ -475,6 +501,10 @@ export function taskFields(vtodo: Component): Record<string, any> {
     if (categories.length) {
         data.categories = categories;
     }
+    const attachments = managedAttachments(vtodo);
+    if (attachments.length) {
+        data.attachments = attachments;
+    }
     return data;
 }
 
@@ -496,7 +526,7 @@ export function taskLines(data: Record<string, any>, uid: string, stampTime: str
     if (Array.isArray(data.categories) && data.categories.length) {
         lines.push(`CATEGORIES:${data.categories.map(escapeText).join(',')}`);
     }
-    lines.push('END:VTODO');
+    lines.push(...attachLines(data), 'END:VTODO');
     return lines;
 }
 

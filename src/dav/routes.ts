@@ -22,6 +22,20 @@ import { isLoopback, readRaw, safeEqual } from '../rest.js';
 import { PimStore, type CollectionKind, type PimCollection, type PimItem } from '../pim/store.js';
 import { OCCURRENCE_LIMIT, expand, parseSeries } from '../pim/recurrence.js';
 import { inRange, seriesZone } from '../pim/time.js';
+import {
+    MAX_ATTACHMENTS_PER_RESOURCE,
+    MAX_ATTACHMENT_SIZE,
+    MAX_ATTACHMENT_STORAGE,
+    attachmentPath,
+    attachmentState,
+    davState,
+    newManagedId,
+    parseAttachmentUrl,
+    readContentType,
+    readFilename,
+    storedSize,
+    type DavState
+} from './attachments.js';
 import { NS, NS_ATTRS, XML_DECL, XmlError, child, childrenOf, el, escapeXml, parseXml, prefixed, type XmlElement } from './xml.js';
 import {
     CONTACT_KEYS,
@@ -31,6 +45,7 @@ import {
     calendarLines,
     cardValues,
     componentLines,
+    managedAttachments,
     contactFields,
     contactLines,
     eventFields,
@@ -53,8 +68,8 @@ const SYNC_PREFIX = 'https://imapkit.invalid/ns/sync/';
 const NAME_LIMIT = 255;
 const MULTIGET_LIMIT = 1000;
 
-const DAV_HEADER = '1, 3, extended-mkcol, calendar-access, addressbook';
-const ALLOW = 'OPTIONS, GET, HEAD, PUT, DELETE, PROPFIND, PROPPATCH, MKCALENDAR, MKCOL, REPORT';
+const DAV_HEADER = '1, 3, extended-mkcol, calendar-access, calendar-managed-attachments, addressbook';
+const ALLOW = 'OPTIONS, GET, HEAD, POST, PUT, DELETE, PROPFIND, PROPPATCH, MKCALENDAR, MKCOL, REPORT';
 
 class DavError extends Error {
     status: number;
@@ -83,13 +98,6 @@ type Resource =
     | { type: 'home'; href: string; family: Family }
     | { type: 'collection'; href: string; family: Family; collection: PimCollection }
     | { type: 'object'; href: string; family: Family; collection: PimCollection; item: PimItem };
-
-interface DavState {
-    /** collection id -> path segment a client chose (MKCALENDAR, MKCOL) */
-    collections: Record<string, string>;
-    /** item id -> resource name a client chose (PUT); kept after a deletion, so sync-collection can name it */
-    names: Record<string, string>;
-}
 
 const FAMILY_KINDS: Record<Family, CollectionKind[]> = { calendars: ['calendar', 'tasklist'], addressbooks: ['addressbook'] };
 
@@ -164,7 +172,7 @@ class DavView {
         this.server = server;
         this.user = user;
         this.pim = new PimStore(server);
-        this.dav = server.storeState<DavState>('dav', () => ({ collections: {}, names: {} }));
+        this.dav = davState(server);
     }
 
     // -- paths
@@ -344,7 +352,14 @@ class DavView {
             return undefined;
         }
         if (resource.type === 'home') {
-            return key === 'd:resourcetype' ? '<d:collection/>' : undefined;
+            switch (key) {
+                case 'd:resourcetype':
+                    return '<d:collection/>';
+                case 'c:managed-attachments-server-URL':
+                    // empty: this server keeps the files itself (RFC 8607 section 6.1)
+                    return resource.family === 'calendars' ? '' : undefined;
+            }
+            return undefined;
         }
         if (resource.type === 'collection') {
             const collection = resource.collection;
@@ -375,6 +390,10 @@ class DavView {
                     return collection.kind !== 'addressbook' && collection.data?.color ? escapeXml(collection.data.color) : undefined;
                 case 'd:getlastmodified':
                     return new Date(collection.updated).toUTCString();
+                case 'c:max-attachment-size':
+                    return collection.kind === 'addressbook' ? undefined : String(MAX_ATTACHMENT_SIZE);
+                case 'c:max-attachments-per-resource':
+                    return collection.kind === 'addressbook' ? undefined : String(MAX_ATTACHMENTS_PER_RESOURCE);
             }
             return undefined;
         }
@@ -631,10 +650,12 @@ class DavView {
             throw new DavError(403, 'This resource can not be deleted');
         }
         checkIfMatch(ifMatch, this.etag(resource.item));
+        const files = this.managedIds(resource.item);
         for (const exception of this.exceptions(resource.item)) {
             this.pim.deleteItem(exception.id);
         }
         this.pim.deleteItem(resource.item.id);
+        this.releaseAttachments(files);
         return { status: 204 };
     }
 
@@ -684,8 +705,10 @@ class DavView {
                 collection.kind === 'addressbook' ? el(NS.card, 'valid-address-data') : el(NS.c, 'valid-calendar-data')
             );
         }
+        const before = existing ? this.managedIds(existing) : [];
         const written =
             collection.kind === 'addressbook' ? this.writeContact(collection, parsed, existing) : this.writeCalendarObject(collection, parsed, existing);
+        this.releaseAttachments(before);
         if (!existing) {
             this.dav.names[written.id] = target.name;
             trimNames(this.dav, this.pim);
@@ -734,6 +757,7 @@ class DavView {
         }
         const uid = [...uids][0] as string;
         this.checkUid(collection, uid, existing);
+        this.checkManaged(components);
         try {
             if (wanted === 'VTODO') {
                 if (components.length !== 1) {
@@ -797,6 +821,140 @@ class DavView {
         }
         const change: Record<string, any> = Object.fromEntries(keys.map(key => [key, undefined]));
         return this.pim.updateItem(existing.id, { ...change, ...data, dav: undefined });
+    }
+
+    // -- managed attachments (RFC 8607)
+
+    /** The managed ids a resource refers to (its series' exceptions included) */
+    managedIds(item: PimItem): string[] {
+        const all = [item, ...(item.kind === 'event' ? this.exceptions(item) : [])];
+        return all.flatMap(entry => (Array.isArray(entry.data.attachments) ? entry.data.attachments.map((file: { id: string }) => file.id) : []));
+    }
+
+    /** Refuses an ATTACH with a MANAGED-ID that does not name a file this server keeps under that URL */
+    checkManaged(components: Component[]): void {
+        for (const file of components.flatMap(managedAttachments)) {
+            const target = parseAttachmentUrl(file.url);
+            let known = false;
+            if (target && target.id === file.id) {
+                try {
+                    known = !!attachmentState(this.server, target.user)[target.id];
+                } catch {
+                    known = false;
+                }
+            }
+            if (!known) {
+                throw new DavError(403, 'An ATTACH names a managed attachment this server does not keep', el(NS.c, 'valid-managed-id'));
+            }
+        }
+    }
+
+    /** Drops the files of this user that no resource of its store refers to any more */
+    releaseAttachments(ids: string[]): void {
+        const files = this.dav.attachments;
+        if (!files || !ids.length) {
+            return;
+        }
+        const used = new Set(
+            Object.values(this.pim.state.items).flatMap(item =>
+                Array.isArray(item.data.attachments) ? item.data.attachments.map((file: { id: string }) => file.id) : []
+            )
+        );
+        for (const id of ids) {
+            if (!used.has(id)) {
+                delete files[id];
+            }
+        }
+    }
+
+    /** POST ?action=attachment-add, attachment-update or attachment-remove on an event or task resource */
+    post(
+        resource: Resource,
+        params: URLSearchParams,
+        body: Buffer,
+        headers: { ifMatch?: string | undefined; contentType?: string | undefined; disposition?: string | undefined }
+    ): Answer {
+        if (resource.type !== 'object' || resource.item.kind === 'contact') {
+            throw new DavError(405, 'Attachments are POSTed to an event or a task', '', { Allow: ALLOW });
+        }
+        const item = resource.item;
+        const action = params.get('action');
+        if (params.has('rid')) {
+            throw new DavError(403, 'Attachments are added to every instance of a series; rid is not supported', el(NS.c, 'valid-rid-parameter'));
+        }
+        checkIfMatch(headers.ifMatch, this.etag(item));
+        const calendar = parseComponent(this.text(item));
+        const targets = calendar.components.filter(component => component.name === 'VEVENT' || component.name === 'VTODO');
+        const files = (this.dav.attachments ??= {});
+        const managedId = params.get('managed-id') || '';
+        const referenced = () => {
+            if (!targets.some(component => managedAttachments(component).some(file => file.id === managedId))) {
+                throw new DavError(403, 'The resource has no attachment with this managed-id', el(NS.c, 'valid-managed-id-parameter'));
+            }
+        };
+        const keep = (content: Buffer): Record<string, any> => {
+            if (content.length > MAX_ATTACHMENT_SIZE) {
+                throw new DavError(413, `An attachment is at most ${MAX_ATTACHMENT_SIZE} bytes`, el(NS.c, 'max-attachment-size'));
+            }
+            const replaced = files[managedId]?.size ?? 0;
+            if (storedSize(files) - replaced + content.length > MAX_ATTACHMENT_STORAGE) {
+                throw new DavError(507, 'The attachments of this account take up all the space they may');
+            }
+            return {
+                // an update without a name keeps the one the file has
+                filename: headers.disposition || !files[managedId] ? readFilename(headers.disposition) : files[managedId].filename,
+                contentType: readContentType(headers.contentType),
+                size: content.length,
+                content: content.toString('base64'),
+                created: new Date().toISOString()
+            };
+        };
+        let id = managedId;
+        let status = 204;
+        switch (action) {
+            case 'attachment-add': {
+                if (targets.some(component => managedAttachments(component).length >= MAX_ATTACHMENTS_PER_RESOURCE)) {
+                    throw new DavError(403, `A resource has at most ${MAX_ATTACHMENTS_PER_RESOURCE} attachments`, el(NS.c, 'max-attachments-per-resource'));
+                }
+                id = newManagedId();
+                const file = keep(body);
+                files[id] = file as (typeof files)[string];
+                const line = { name: 'ATTACH', value: this.server.davUrl + attachmentPath(this.user, id), params: {} };
+                for (const component of targets) {
+                    component.props.push({
+                        ...line,
+                        params: { 'MANAGED-ID': id, FMTTYPE: file.contentType, SIZE: String(file.size), FILENAME: file.filename }
+                    });
+                }
+                status = 201;
+                break;
+            }
+            case 'attachment-update': {
+                referenced();
+                const file = keep(body);
+                files[id] = file as (typeof files)[string];
+                for (const entry of targets.flatMap(component => component.props)) {
+                    if (entry.name === 'ATTACH' && entry.params['MANAGED-ID'] === id) {
+                        Object.assign(entry.params, { FMTTYPE: file.contentType, SIZE: String(file.size), FILENAME: file.filename });
+                    }
+                }
+                break;
+            }
+            case 'attachment-remove':
+                referenced();
+                for (const component of targets) {
+                    component.props = component.props.filter(entry => !(entry.name === 'ATTACH' && entry.params['MANAGED-ID'] === id));
+                }
+                break;
+            default:
+                throw new DavError(400, 'POST needs action=attachment-add, attachment-update or attachment-remove');
+        }
+        const text = serialize(componentLines(calendar));
+        const before = this.managedIds(item);
+        const written = this.writeCalendarObject(resource.collection, parseComponent(text), item);
+        written.data.dav = { text, signature: this.signature(written) };
+        this.releaseAttachments(before);
+        return { status, headers: { 'Cal-Managed-ID': id, ETag: this.etag(written) } };
     }
 
     // -- reports
@@ -1081,6 +1239,34 @@ function basicUser(server: IMAPServer, header: string | undefined): string | nul
     return user && typeof user.password === 'string' && safeEqual(user.password, decoded.slice(colon + 1)) ? name : null;
 }
 
+/** GET or HEAD of a managed attachment, `/dav/attachments/<user>/<id>`, for any login of the server */
+function attachmentAnswer(server: IMAPServer, segments: string[], method: string): Answer {
+    if (method !== 'GET' && method !== 'HEAD') {
+        throw new DavError(405, 'Attachments are read with GET', '', { Allow: 'OPTIONS, GET, HEAD' });
+    }
+    const target = segments.length === 4 ? parseAttachmentUrl(`/dav/attachments/${encodeURIComponent(segments[2])}/${segments[3]}`) : null;
+    let file;
+    try {
+        file = target ? attachmentState(server, target.user)[target.id] : undefined;
+    } catch {
+        file = undefined;
+    }
+    if (!file) {
+        throw new DavError(404, 'Not found');
+    }
+    const content = Buffer.from(file.content, 'base64');
+    return {
+        status: 200,
+        body: method === 'HEAD' ? undefined : content,
+        contentType: file.contentType,
+        headers: {
+            'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(file.filename)}`,
+            'Content-Security-Policy': 'sandbox',
+            ...(method === 'HEAD' ? { 'Content-Length': String(content.length) } : {})
+        }
+    };
+}
+
 const SECURITY_HEADERS = { 'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'no-store' };
 
 function send(res: http.ServerResponse, answer: Answer): void {
@@ -1132,7 +1318,10 @@ export function createDavServer(
         if (!segments) {
             throw new DavError(400, 'Invalid escape in the path');
         }
-        const limit = method === 'PUT' ? PUT_LIMIT : XML_LIMIT;
+        if (segments[0] === 'dav' && segments[1] === 'attachments') {
+            return attachmentAnswer(server, segments, method);
+        }
+        const limit = method === 'PUT' || method === 'POST' ? PUT_LIMIT : XML_LIMIT;
         const raw = await readRaw(req, limit, () => new DavError(413, 'The request body is too large'));
         let xml: XmlElement | null = null;
         if (['PROPFIND', 'PROPPATCH', 'MKCALENDAR', 'MKCOL', 'REPORT'].includes(method) && raw.length) {
@@ -1169,6 +1358,12 @@ export function createDavServer(
                     return view.get(resource, method === 'HEAD');
                 case 'DELETE':
                     return view.remove(resource, header('if-match'));
+                case 'POST':
+                    return view.post(resource, url.searchParams, raw, {
+                        ifMatch: header('if-match'),
+                        contentType: header('content-type'),
+                        disposition: header('content-disposition')
+                    });
             }
             throw new DavError(405, 'Method not allowed', '', { Allow: ALLOW });
         });

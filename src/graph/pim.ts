@@ -648,7 +648,7 @@ class PimGraph {
             iCalUId: data.uid || item.id,
             reminderMinutesBeforeStart: data.reminder ?? 0,
             isReminderOn: data.reminder !== null && data.reminder !== undefined,
-            hasAttachments: false,
+            hasAttachments: Array.isArray(data.attachments) && data.attachments.length > 0,
             subject: data.title || '',
             bodyPreview: (data.description || '').slice(0, 255),
             importance: data.importance || 'normal',
