@@ -415,8 +415,8 @@ class IMAPServer extends Stream {
 
         // plugins register their control operations
         this.control = new Control(this);
-        // calendars, contacts and tasks Microsoft Graph shows (src/pim/store.ts)
-        if (this.options.oauth && this.options.oauth.microsoft) {
+        // calendars, contacts and tasks Microsoft Graph and the Google APIs show (src/pim/store.ts)
+        if (this.options.oauth && (this.options.oauth.microsoft || this.options.oauth.google)) {
             registerPimControl(this);
         }
         // registers its control operations too, so it exists only with the option

@@ -11,6 +11,7 @@
  */
 
 import { PimStore, type PimItem } from '../pim/store.js';
+import { inRange, isUtc, wallToInstant } from '../pim/time.js';
 import { RecurrenceError, expand, parseSeries, seriesLines, type Occurrence, type Rule } from '../pim/recurrence.js';
 import type { IMAPServer } from '../server.js';
 import { select } from './resource.js';
@@ -52,22 +53,6 @@ type PimAnswer = Answer;
 /** A Graph dateTimeTimeZone, written in UTC */
 const graphTime = (iso: string) => ({ dateTime: iso.replace(/\.\d{3}Z$/, '').replace(/Z$/, '') + '.0000000', timeZone: 'UTC' });
 
-/** The offset of a zone at an instant, in milliseconds */
-function zoneOffset(instant: number, zone: string): number {
-    const parts = new Intl.DateTimeFormat('en-US', {
-        timeZone: zone,
-        hourCycle: 'h23',
-        year: 'numeric',
-        month: '2-digit',
-        day: '2-digit',
-        hour: '2-digit',
-        minute: '2-digit',
-        second: '2-digit'
-    }).formatToParts(new Date(instant));
-    const get = (type: string) => Number(parts.find(part => part.type === type)?.value);
-    return Date.UTC(get('year'), get('month') - 1, get('day'), get('hour'), get('minute'), get('second')) - Math.floor(instant / 1000) * 1000;
-}
-
 /** A Graph dateTimeTimeZone as an ISO instant: a wall time in the named zone (IANA names and UTC) */
 function readTime(value: unknown, field: string): { iso: string; zone: string } {
     const entry = value as { dateTime?: unknown; timeZone?: unknown } | null;
@@ -75,28 +60,30 @@ function readTime(value: unknown, field: string): { iso: string; zone: string } 
         throw badRequest(`${field} needs a dateTime like 2024-01-01T09:00:00 and a timeZone.`, 'ErrorInvalidRequest');
     }
     const zone = typeof entry.timeZone === 'string' && entry.timeZone ? entry.timeZone : 'UTC';
-    const wall = Date.parse(entry.dateTime.slice(0, 19) + 'Z');
-    if (/^(UTC|Etc\/UTC|GMT)$/i.test(zone)) {
-        return { iso: new Date(wall).toISOString(), zone: 'UTC' };
-    }
-    let offset: number;
-    try {
-        offset = zoneOffset(wall, zone);
-        // a second pass settles the offset of a wall time next to a transition
-        offset = zoneOffset(wall - offset, zone);
-    } catch {
+    const instant = wallToInstant(entry.dateTime, zone);
+    if (instant === null) {
         throw badRequest(
             `A valid TimeZone value must be specified. The following TimeZone value is not supported: '${zone}'.`,
             'TimeZoneNotSupportedException'
         );
     }
-    return { iso: new Date(wall - offset).toISOString(), zone };
+    return { iso: new Date(instant).toISOString(), zone: isUtc(zone) ? 'UTC' : zone };
+}
+
+/** startDateTime and endDateTime, the second after the first */
+function readWindow(request: PimRequest): [number, number] {
+    const from = readInstant(request.query.get('startDateTime'), 'startDateTime');
+    const to = readInstant(request.query.get('endDateTime'), 'endDateTime');
+    if (to <= from) {
+        throw badRequest('The end of the time window must be after its start.', 'ErrorInvalidParameter');
+    }
+    return [from, to];
 }
 
 /** A query parameter instant (startDateTime, endDateTime): ISO with an offset or Z, or a wall time read as UTC */
 function readInstant(value: string | null, name: string): number {
     const parsed = value ? Date.parse(/(Z|[+-]\d{2}:\d{2})$/.test(value) ? value : value + 'Z') : NaN;
-    if (Number.isNaN(parsed)) {
+    if (Number.isNaN(parsed) || !inRange(parsed)) {
         throw badRequest(
             `This request requires a time window specified by the query string parameters StartDateTime and EndDateTime.`,
             'ErrorInvalidParameter'
@@ -822,8 +809,7 @@ class PimGraph {
 
     calendarView(request: PimRequest, calendar: string): PimAnswer {
         checkQuery(request.query, OPTIONS.view);
-        const from = readInstant(request.query.get('startDateTime'), 'startDateTime');
-        const to = readInstant(request.query.get('endDateTime'), 'endDateTime');
+        const [from, to] = readWindow(request);
         const { property } = expandedProperties(request.query);
         const fields = selectedFields(request.query);
         return {
@@ -863,8 +849,7 @@ class PimGraph {
             }
             resources.push(...changes.deleted.map(id => ({ id, '@removed': { reason: 'deleted' } })));
         } else {
-            const from = readInstant(request.query.get('startDateTime'), 'startDateTime');
-            const to = readInstant(request.query.get('endDateTime'), 'endDateTime');
+            const [from, to] = readWindow(request);
             state = { collection: calendar, seq: this.pim.latest(), from: new Date(from).toISOString(), to: new Date(to).toISOString() };
             resources = this.window(calendar, from, to, property);
         }
@@ -934,7 +919,7 @@ class PimGraph {
         const from = Date.parse(readTime(body.startTime, 'startTime').iso);
         const to = Date.parse(readTime(body.endTime, 'endTime').iso);
         const interval = body.availabilityViewInterval === undefined ? 30 : Number(body.availabilityViewInterval);
-        if (!Number.isInteger(interval) || interval < 5 || interval > 1440 || to <= from || to - from > 62 * 86400000) {
+        if (!Number.isInteger(interval) || interval < 5 || interval > 1440 || to <= from || to - from > 62 * 86400000 || !inRange(from) || !inRange(to)) {
             throw badRequest('The time window or availabilityViewInterval is not valid.', 'ErrorInvalidRequest');
         }
         const CODES: Record<string, number> = { free: 0, tentative: 1, busy: 2, oof: 3, workingElsewhere: 4 };

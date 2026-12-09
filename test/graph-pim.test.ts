@@ -267,6 +267,15 @@ describe('Microsoft Graph calendars, contacts and To Do', () => {
         assert.deepStrictEqual(stored.find(item => item.id === board.seriesMasterId)?.data.recurrence, ['RRULE:FREQ=MONTHLY;BYDAY=2TU']);
         assert.strictEqual((await graph(`/v1.0/me/calendars/${calendar}/calendarView`)).status, 400);
         assert.strictEqual((await graph(`/v1.0/me/calendars/${calendar}/calendarView?${window}&$top=0`)).status, 400);
+        // a window far off, or one ending before it starts, is refused
+        assert.strictEqual(
+            (await graph(`/v1.0/me/calendars/${calendar}/calendarView?startDateTime=%2B275760-09-12T00:00:00Z&endDateTime=%2B275760-09-13T00:00:00Z`)).status,
+            400
+        );
+        assert.strictEqual(
+            (await graph(`/v1.0/me/calendars/${calendar}/calendarView?startDateTime=2024-07-02T00:00:00Z&endDateTime=2024-07-01T00:00:00Z`)).status,
+            400
+        );
         assert.strictEqual((await graph(`/v1.0/me/calendars/${calendar}/events?$top=2`)).body.value.length, 2);
     });
 
