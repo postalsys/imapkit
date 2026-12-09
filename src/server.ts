@@ -37,6 +37,7 @@ import type { RestServer } from './rest.js';
 import { OAuthProvider } from './oauth/provider.js';
 import type { TokenCheck } from './oauth/provider.js';
 import { createOAuthServer } from './oauth/http.js';
+import { createDavServer } from './dav/routes.js';
 import type http from 'node:http';
 import type { SessionInfo } from './control.js';
 import * as bundledCert from './cert.js';
@@ -288,6 +289,10 @@ class IMAPServer extends Stream {
     declare oauth: OAuthProvider | null;
     /** the HTTP server of the OAuth provider that `start()` runs */
     declare oauthServer: http.Server | null;
+    /** the CalDAV and CardDAV server of the `dav` option, null without it or before `start()` */
+    declare davServer: http.Server | null;
+    /** the base URL of the `dav` server once it listens (http://127.0.0.1:port), '' before */
+    declare davUrl: string;
 
     constructor(options?: IMAPServerOptions) {
         super();
@@ -416,12 +421,14 @@ class IMAPServer extends Stream {
         // plugins register their control operations
         this.control = new Control(this);
         // calendars, contacts and tasks Microsoft Graph and the Google APIs show (src/pim/store.ts)
-        if (this.options.oauth && (this.options.oauth.microsoft || this.options.oauth.google)) {
+        if (this.options.dav || (this.options.oauth && (this.options.oauth.microsoft || this.options.oauth.google))) {
             registerPimControl(this);
         }
         // registers its control operations too, so it exists only with the option
         this.oauth = this.options.oauth ? new OAuthProvider(this, this.options.oauth) : null;
         this.oauthServer = null;
+        this.davServer = null;
+        this.davUrl = '';
 
         // a quirk preset can leave plugins out (no-move, no-uidplus)
         loadPlugins(this, this.options.plugins, quirks.removePlugins);
@@ -666,7 +673,8 @@ class IMAPServer extends Stream {
             this.options.tls ? this.startTlsListener(host) : null,
             this.options.smtp ? this.startSmtp() : null,
             this.options.rest ? this.startRest() : null,
-            this.oauth ? this.startOAuth() : null
+            this.oauth ? this.startOAuth() : null,
+            this.options.dav ? this.startDav() : null
         ]);
         return imapPort;
     }
@@ -693,6 +701,20 @@ class IMAPServer extends Stream {
         const { port, host, token } = this.options.rest || {};
         this.restServer = createRestServer(this, { host, token });
         return listenOn(this.restServer, port, host || '127.0.0.1');
+    }
+
+    /**
+     * Starts the CalDAV and CardDAV server of the `dav` option (src/dav/routes.ts) and sets `davUrl`
+     *
+     * @return {Promise<Number>} resolves with the HTTP port
+     */
+    async startDav(): Promise<number> {
+        const { port, host = '127.0.0.1', secure } = this.options.dav || {};
+        this.davServer = createDavServer(this, { secure, host, credentials: this.getCredentials() });
+        const listening = await listenOn(this.davServer, port, host);
+        const name = host.includes(':') ? `[${host}]` : host === '0.0.0.0' ? '127.0.0.1' : host;
+        this.davUrl = `${secure ? 'https' : 'http'}://${name}:${listening}`;
+        return listening;
     }
 
     /**
@@ -855,6 +877,10 @@ class IMAPServer extends Stream {
         if (this.oauthServer) {
             closeHttp(this.oauthServer, force);
             this.oauthServer = null;
+        }
+        if (this.davServer) {
+            closeHttp(this.davServer, force);
+            this.davServer = null;
         }
     }
 

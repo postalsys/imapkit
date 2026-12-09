@@ -39,6 +39,9 @@ const { values: argv, positionals } = parseArgs({
         'oauth-consent': { type: 'string' },
         'oauth-secure': { type: 'boolean' },
         'oauth-issuer': { type: 'string' },
+        'dav-port': { type: 'string' },
+        'dav-host': { type: 'string' },
+        'dav-secure': { type: 'boolean' },
         quirk: { type: 'string', multiple: true },
         'script-seed': { type: 'string' },
         users: { type: 'string' },
@@ -95,6 +98,9 @@ const oauthHost = argv['oauth-host'] || process.env.IMAPKIT_OAUTH_HOST;
 const oauthConsent = argv['oauth-consent'] || process.env.IMAPKIT_OAUTH_CONSENT;
 const oauthSecure = isTrue(argv['oauth-secure'] || process.env.IMAPKIT_OAUTH_SECURE);
 const oauthIssuer = argv['oauth-issuer'] || process.env.IMAPKIT_OAUTH_ISSUER;
+const davPort = argv['dav-port'] || process.env.IMAPKIT_DAV_PORT;
+const davHost = argv['dav-host'] || process.env.IMAPKIT_DAV_HOST;
+const davSecure = isTrue(argv['dav-secure'] || process.env.IMAPKIT_DAV_SECURE);
 const quirksList = listOption(argv.quirk || process.env.IMAPKIT_QUIRKS);
 const scriptSeed = argv['script-seed'] || process.env.IMAPKIT_SCRIPT_SEED;
 const userCount = argv.users || process.env.IMAPKIT_USERS;
@@ -223,6 +229,9 @@ if (argv.help) {
             config.oauth.secure = true;
         }
     }
+    if (davPort) {
+        config.dav = { port: Number(davPort), ...(davHost ? { host: davHost } : {}), ...(davSecure ? { secure: true } : {}) };
+    }
     if (smtpPort) {
         // smtp-server is an optional dependency, start() loads it only when SMTP is enabled
         config.smtp = { port: Number(smtpPort) };
@@ -287,6 +296,9 @@ if (argv.help) {
                 if (!server.capabilities['AUTH=XOAUTH2'] && !server.capabilities['AUTH=OAUTHBEARER']) {
                     console.log('Load the XOAUTH2 or OAUTHBEARER plugin (with SASL-IR) to log in to IMAP with its tokens');
                 }
+            }
+            if (server.davServer) {
+                console.log('CalDAV and CardDAV listening on %s/dav/', server.davUrl);
             }
             if (server.smtpServer) {
                 console.log('Incoming SMTP server up and running on port %s', server.smtpServer.server.address().port);
