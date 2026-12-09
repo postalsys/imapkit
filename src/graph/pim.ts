@@ -11,7 +11,7 @@
  */
 
 import { PimStore, type PimItem } from '../pim/store.js';
-import { inRange, isUtc, wallToInstant } from '../pim/time.js';
+import { inRange, isUtc, seriesZone, wallInstant, wallToInstant, zoneOffset } from '../pim/time.js';
 import { RecurrenceError, expand, parseSeries, seriesLines, type Occurrence, type Rule } from '../pim/recurrence.js';
 import type { IMAPServer } from '../server.js';
 import { select } from './resource.js';
@@ -264,7 +264,7 @@ function eventData(body: Record<string, any>, account: string): Record<string, a
         data.categories = Array.isArray(body.categories) ? body.categories.map(String) : [];
     }
     if ('recurrence' in body) {
-        data.recurrence = body.recurrence ? graphToLines(body.recurrence) : null;
+        data.recurrence = body.recurrence ? graphToLines(body.recurrence, data.timeZone || 'UTC') : null;
     }
     if ('isOnlineMeeting' in body) {
         data.onlineMeeting = !!body.isOnlineMeeting;
@@ -302,8 +302,8 @@ const WEEKDAYS = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'frida
 const INDEX: Record<string, number> = { first: 1, second: 2, third: 3, fourth: 4, last: -1 };
 const invalidRecurrence = (message: string) => badRequest(message, 'ErrorInvalidRecurrence');
 
-/** A Graph patternedRecurrence as the store's recurrence lines (RRULE) */
-function graphToLines(value: any): string[] {
+/** A Graph patternedRecurrence as the store's recurrence lines (RRULE); an endDate is the end of that day in `zone` */
+function graphToLines(value: any, zone: string): string[] {
     const pattern = value && value.pattern;
     const range = value && value.range;
     if (!pattern || !range) {
@@ -365,7 +365,10 @@ function graphToLines(value: any): string[] {
             if (typeof range.endDate !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(range.endDate)) {
                 throw invalidRecurrence('An endDate range needs an endDate.');
             }
-            rule.until = Date.parse(range.endDate + 'T23:59:59Z');
+            rule.until = lastInstantOf(
+                range.endDate,
+                typeof range.recurrenceTimeZone === 'string' && range.recurrenceTimeZone ? range.recurrenceTimeZone : zone
+            );
             break;
         case 'numbered':
             rule.count = Number(range.numberOfOccurrences);
@@ -381,10 +384,29 @@ function graphToLines(value: any): string[] {
     return seriesLines({ rule, exdates: [] });
 }
 
-/** The store's recurrence lines as a Graph patternedRecurrence */
-function linesToGraph(lines: string[], start: string): Record<string, unknown> {
+/** The last second of a date (2024-05-31) in a zone; in UTC for a zone Intl does not know */
+function lastInstantOf(date: string, zone: string): number {
+    const wall = Date.parse(date + 'T23:59:59Z');
+    try {
+        return wallInstant(wall, zone);
+    } catch {
+        return wall;
+    }
+}
+
+/** The wall time of an instant in a zone, as the instant it would be in UTC; UTC for a zone Intl does not know */
+function wallOf(instant: number, zone: string): number {
+    try {
+        return instant + zoneOffset(instant, zone);
+    } catch {
+        return instant;
+    }
+}
+
+/** The store's recurrence lines as a Graph patternedRecurrence, its days and dates on the wall clock of `zone` */
+function linesToGraph(lines: string[], start: string, zone: string): Record<string, unknown> {
     const { rule } = parseSeries(lines);
-    const begin = new Date(start);
+    const begin = new Date(wallOf(Date.parse(start), zone));
     const days = (rule.byDay || [{ day: begin.getUTCDay() }]).map(entry => WEEKDAYS[entry.day]);
     const ordinal = rule.byDay?.[0]?.ordinal;
     const index = ordinal === undefined ? 'first' : (Object.keys(INDEX).find(name => INDEX[name] === ordinal) ?? 'first');
@@ -416,9 +438,9 @@ function linesToGraph(lines: string[], start: string): Record<string, unknown> {
     }
     const range = {
         type: rule.count !== undefined ? 'numbered' : rule.until !== undefined ? 'endDate' : 'noEnd',
-        startDate: start.slice(0, 10),
-        endDate: rule.until !== undefined ? new Date(rule.until).toISOString().slice(0, 10) : '0001-01-01',
-        recurrenceTimeZone: 'UTC',
+        startDate: begin.toISOString().slice(0, 10),
+        endDate: rule.until !== undefined ? new Date(wallOf(rule.until, zone)).toISOString().slice(0, 10) : '0001-01-01',
+        recurrenceTimeZone: zone,
         numberOfOccurrences: rule.count ?? 0
     };
     return { pattern, range };
@@ -427,7 +449,7 @@ function linesToGraph(lines: string[], start: string): Record<string, unknown> {
 /** The occurrences of a series that overlap a window, in order */
 function occurrences(item: PimItem, from: number, to: number): Occurrence[] {
     try {
-        return expand(parseSeries(item.data.recurrence), Date.parse(item.data.start), Date.parse(item.data.end), from, to);
+        return expand(parseSeries(item.data.recurrence), Date.parse(item.data.start), Date.parse(item.data.end), from, to, undefined, seriesZone(item));
     } catch (err) {
         if (err instanceof RecurrenceError) {
             // a series the provider stored in a form this subset does not read is shown as its first occurrence
@@ -648,7 +670,7 @@ class PimGraph {
             start: graphTime(start),
             end: graphTime(end),
             location: { displayName: data.location || '', locationType: 'default' },
-            recurrence: series && !occurrence ? linesToGraph(data.recurrence, data.start) : null,
+            recurrence: series && !occurrence ? linesToGraph(data.recurrence, data.start, seriesZone(item)) : null,
             attendees: (data.attendees || []).map((entry: any) => ({
                 type: entry.role,
                 status: { response: entry.response || 'none', time: '0001-01-01T00:00:00Z' },

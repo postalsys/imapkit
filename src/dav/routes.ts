@@ -21,7 +21,7 @@ import type { IMAPServer } from '../server.js';
 import { isLoopback, readRaw, safeEqual } from '../rest.js';
 import { PimStore, type CollectionKind, type PimCollection, type PimItem } from '../pim/store.js';
 import { expand, parseSeries } from '../pim/recurrence.js';
-import { inRange } from '../pim/time.js';
+import { inRange, seriesZone } from '../pim/time.js';
 import { NS, NS_ATTRS, XML_DECL, XmlError, child, childrenOf, el, escapeXml, parseXml, prefixed, type XmlElement } from './xml.js';
 import {
     CONTACT_KEYS,
@@ -858,7 +858,7 @@ class DavView {
         }
         try {
             const window = [Number.isFinite(from) ? from : start, Number.isFinite(to) ? to : Date.UTC(2200, 0, 1)];
-            return expand(parseSeries(item.data.recurrence), start, end, window[0], window[1], 1).length > 0;
+            return expand(parseSeries(item.data.recurrence), start, end, window[0], window[1], 1, seriesZone(item)).length > 0;
         } catch {
             return overlaps(start, Infinity);
         }

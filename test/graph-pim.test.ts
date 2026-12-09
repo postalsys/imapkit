@@ -267,6 +267,30 @@ describe('Microsoft Graph calendars, contacts and To Do', () => {
         assert.deepStrictEqual(stored.find(item => item.id === board.seriesMasterId)?.data.recurrence, ['RRULE:FREQ=MONTHLY;BYDAY=2TU']);
         assert.strictEqual((await graph(`/v1.0/me/calendars/${calendar}/calendarView`)).status, 400);
         assert.strictEqual((await graph(`/v1.0/me/calendars/${calendar}/calendarView?${window}&$top=0`)).status, 400);
+        // a series repeats on the wall clock of its zone: 09:00 in Tallinn, across the change to summer time
+        const zoned = (
+            await graph(`/v1.0/me/calendars/${calendar}/events`, {
+                body: {
+                    subject: 'Zoned',
+                    start: { dateTime: '2024-03-24T09:00:00', timeZone: 'Europe/Tallinn' },
+                    end: { dateTime: '2024-03-24T09:30:00', timeZone: 'Europe/Tallinn' },
+                    recurrence: {
+                        pattern: { type: 'weekly', interval: 1, daysOfWeek: ['sunday'] },
+                        range: { type: 'endDate', startDate: '2024-03-24', endDate: '2024-04-07' }
+                    }
+                }
+            })
+        ).body;
+        assert.strictEqual(zoned.recurrence.range.recurrenceTimeZone, 'Europe/Tallinn');
+        assert.strictEqual(zoned.recurrence.range.startDate, '2024-03-24');
+        assert.strictEqual(zoned.recurrence.range.endDate, '2024-04-07');
+        const spring = (
+            await graph(`/v1.0/me/calendars/${calendar}/calendarView?startDateTime=2024-03-20T00:00:00Z&endDateTime=2024-04-10T00:00:00Z`)
+        ).body.value.filter((item: any) => item.subject === 'Zoned');
+        assert.deepStrictEqual(
+            spring.map((item: any) => item.start.dateTime.slice(0, 16)),
+            ['2024-03-24T07:00', '2024-03-31T06:00', '2024-04-07T06:00']
+        );
         // a window far off, or one ending before it starts, is refused
         assert.strictEqual(
             (await graph(`/v1.0/me/calendars/${calendar}/calendarView?startDateTime=%2B275760-09-12T00:00:00Z&endDateTime=%2B275760-09-13T00:00:00Z`)).status,

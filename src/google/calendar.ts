@@ -33,7 +33,7 @@ import {
 } from './common.js';
 import { PimStore, type PimCollection, type PimItem } from '../pim/store.js';
 import { RecurrenceError, expand, parseSeries, seriesLines } from '../pim/recurrence.js';
-import { EARLIEST, LATEST, formatInZone, isUtc, wallToInstant } from '../pim/time.js';
+import { EARLIEST, LATEST, formatInZone, isUtc, seriesZone, wallToInstant } from '../pim/time.js';
 
 const BODY_LIMIT = 1024 * 1024;
 const PAGE_DEFAULT = 250;
@@ -488,7 +488,7 @@ class GoogleCalendar {
 
     instances(item: PimItem, from: number, to: number, limit?: number): { start: number; end: number }[] {
         try {
-            return expand(parseSeries(item.data.recurrence), Date.parse(item.data.start), Date.parse(item.data.end), from, to, limit);
+            return expand(parseSeries(item.data.recurrence), Date.parse(item.data.start), Date.parse(item.data.end), from, to, limit, seriesZone(item));
         } catch (err) {
             if (err instanceof RecurrenceError) {
                 return [{ start: Date.parse(item.data.start), end: Date.parse(item.data.end) }];
