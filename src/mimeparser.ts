@@ -78,6 +78,9 @@ export interface MimeNode {
     message?: MimeNode;
     /** the parsed message of a message/global part */
     globalMessage?: MimeNode;
+    /** a multipart or message part nested too deep to have its parts parsed (MAX_NESTING), described as
+     * application/octet-stream with its whole content as the body */
+    truncated?: boolean;
 }
 
 /**
@@ -96,6 +99,9 @@ interface ParseNode extends Omit<MimeNode, 'body' | 'epilogue' | 'childNodes' | 
     childNodes: ParseNode[];
     /** the root of the tree has none */
     parentNode?: ParseNode;
+    /** how many multipart and message parts this node is nested in, counted from the top of the message
+     * across message/rfc822 parts, 0 for the top */
+    level: number;
 }
 
 /** Result of matchDelimiter() */
@@ -112,8 +118,12 @@ const FIELD_NAME = /^[a-zA-Z0-9\-*]{1,99}$/;
 // content transfer encodings that leave the data as it is (RFC 2045 section 6.2)
 const IDENTITY_ENCODINGS = ['7bit', '8bit', 'binary'];
 
-// message/rfc822 parts nested deeper than this are not parsed, they are described as plain parts
-const MAX_MESSAGE_DEPTH = 32;
+// Levels of MIME nesting, multiparts and message/rfc822 (or message/global) parts alike, counted across embedded
+// messages. A multipart or message part at the last level does not get parts of its own: its whole content is its
+// body and BODYSTRUCTURE describes it as application/octet-stream. This is what Dovecot does (its
+// max_nested_mime_parts, 100 by default), and it keeps every walk over the tree (BODYSTRUCTURE, rendering, SEARCH,
+// the IMAP compiler) within the call stack whatever the message (issue #130)
+const MAX_NESTING = 100;
 
 /**
  * Converts every line break of a message to CRLF. IMAP serves messages with CRLF line breaks, so sizes and
@@ -226,7 +236,6 @@ function decodeExtendedValue(charset: string, value: string): string {
 
 class MIMEParser {
     declare rfc822: string;
-    declare depth: number;
     /** the line break that ended the last line read, false once the input is used up */
     declare _br: string | false;
     declare _pos: number;
@@ -237,18 +246,20 @@ class MIMEParser {
 
     /**
      * @param {String} rfc822 Message source as a binary string with CRLF line breaks
-     * @param {Number} [depth] How many message/rfc822 levels this message is nested in
+     * @param {Number} [level] The nesting level of this message, see ParseNode#level (an embedded message is
+     *   parsed on its own, starting from the level of its message part)
      */
-    constructor(rfc822: string, depth?: number) {
+    constructor(rfc822: string, level?: number) {
         this.rfc822 = rfc822 || '';
-        this.depth = depth || 0;
 
         // the line break that ended the last line read, false once the input is used up
         this._br = '';
         this._pos = 0;
 
         this.tree = {
-            childNodes: []
+            childNodes: [],
+            // the top node is one level below this holder
+            level: (level || 0) - 1
         } as Partial<ParseNode> as ParseNode;
         this._node = this.createNode(this.tree);
     }
@@ -445,17 +456,21 @@ class MIMEParser {
      * insensitive. A message/global body (RFC 6532 section 3.5) goes to `node.globalMessage`, as only
      * IMAP4rev2 treats it like message/rfc822 (RFC 9051 section 7.5.2), see embeddedMessage()
      */
-    parseEmbeddedMessage(node: MimeNode): void {
+    parseEmbeddedMessage(node: MimeNode, level: number): void {
         const contentType = node.parsedHeader['content-type'];
         const type = ((contentType && contentType.value) || '').toLowerCase();
-        if ((type !== 'message/rfc822' && type !== 'message/global') || this.depth >= MAX_MESSAGE_DEPTH) {
+        if (type !== 'message/rfc822' && type !== 'message/global') {
             return;
         }
         const encoding = (node.parsedHeader['content-transfer-encoding'] || '').toString().trim().toLowerCase();
         if (encoding && !IDENTITY_ENCODINGS.includes(encoding)) {
             return;
         }
-        node[type === 'message/rfc822' ? 'message' : 'globalMessage'] = parseTree(node.body, this.depth + 1);
+        if (level + 1 >= MAX_NESTING) {
+            node.truncated = true;
+            return;
+        }
+        node[type === 'message/rfc822' ? 'message' : 'globalMessage'] = parseTree(node.body, level + 1);
     }
 
     /**
@@ -492,7 +507,7 @@ class MIMEParser {
             node.size = node.body.length;
 
             // a message/rfc822 entity carries its parsed message
-            this.parseEmbeddedMessage(node);
+            this.parseEmbeddedMessage(node, parsing.level!);
 
             if (parsing.epilogueStart !== undefined) {
                 node.epilogue = this.rfc822.slice(parsing.epilogueStart, parsing.epilogueEnd);
@@ -502,6 +517,7 @@ class MIMEParser {
 
             // remove unneeded properties
             delete parsing.parentNode;
+            delete parsing.level;
             delete parsing.state;
             delete parsing.bodyLines;
             delete parsing.bodyStart;
@@ -525,7 +541,8 @@ class MIMEParser {
             parsedHeader: Object.create(null),
             multipart: false,
             boundary: false,
-            parentNode
+            parentNode,
+            level: parentNode.level + 1
         };
         parentNode.childNodes.push(node);
         return node;
@@ -718,6 +735,11 @@ class MIMEParser {
         const contentType = node.parsedHeader['content-type'];
 
         if (contentType.type === 'multipart' && contentType.params.boundary) {
+            if (node.level + 1 >= MAX_NESTING) {
+                // its delimiter lines are body lines, see MAX_NESTING
+                node.truncated = true;
+                return;
+            }
             node.multipart = contentType.subtype;
             node.boundary = contentType.params.boundary;
             // until the close delimiter is seen
@@ -730,11 +752,11 @@ class MIMEParser {
  * Parses a message into a MIME tree
  *
  * @param {String} rfc822 Message source as a binary string with CRLF line breaks
- * @param {Number} [depth] Nesting level of message/rfc822 parts
+ * @param {Number} [level] Nesting level of the message, see ParseNode#level
  * @return {Object} Root node of the tree
  */
-function parseTree(rfc822: string, depth?: number): MimeNode {
-    const parser = new MIMEParser(rfc822, depth);
+function parseTree(rfc822: string, level?: number): MimeNode {
+    const parser = new MIMEParser(rfc822, level);
     parser.parse();
     parser.finalizeTree();
     // finalizeTree() turned the nodes into MimeNodes
@@ -896,4 +918,4 @@ export default function mimeparser(rfc822: string): MimeNode {
     return parseTree(normalizeLineBreaks(rfc822));
 }
 
-export { parseTree, IDENTITY_ENCODINGS, getMessageData, normalizeLineBreaks, partsOf, resolveNode, embeddedMessage, headerSection, render };
+export { parseTree, MAX_NESTING, IDENTITY_ENCODINGS, getMessageData, normalizeLineBreaks, partsOf, resolveNode, embeddedMessage, headerSection, render };

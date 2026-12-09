@@ -120,7 +120,8 @@ function getDecodedSection(connection: IMAPConnection, message: Message, query: 
         // error for it, and BINARY follows the semantics of BODY (RFC 3516 section 4.2)
         return '';
     }
-    if (!isLeaf(node, connection.messageGlobal)) {
+    // a part nested too deep to be parsed is a leaf, BODYSTRUCTURE describes it as application/octet-stream
+    if (!node.truncated && !isLeaf(node, connection.messageGlobal)) {
         throw new Error(key + '[' + section[0].value + '] is not a leaf body part (RFC 9051 section 6.4.5)');
     }
 

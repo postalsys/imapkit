@@ -56,7 +56,11 @@ function createBodystructure(tree: MimeNode, options?: BodystructureOptions | nu
         let bodyType = contentType.type || null;
         let bodySubtype = contentType.subtype || null;
 
-        if (!bodyType || !bodySubtype) {
+        if (node.truncated) {
+            // nested too deep to be parsed (MAX_NESTING in mimeparser.ts), described like Dovecot does
+            bodyType = 'application';
+            bodySubtype = 'octet-stream';
+        } else if (!bodyType || !bodySubtype) {
             // prevent strange content types like (NIL "/ms-word") that may break some clients
             if (bodyType === 'text' || bodySubtype === 'plain') {
                 bodyType = 'text';
@@ -136,6 +140,9 @@ function createBodystructure(tree: MimeNode, options?: BodystructureOptions | nu
 
     const walker = (node: MimeNode): Bodystructure => {
         const contentType: Partial<StructuredValue> = node.parsedHeader['content-type'] || {};
+        if (node.truncated) {
+            return processLeaf(node, []);
+        }
         switch (contentType.type) {
             case 'multipart':
                 // a multipart without a boundary parameter has no parts and is described with the

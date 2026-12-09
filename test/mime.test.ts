@@ -1,7 +1,9 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert';
 import { setupServer, assertTagged } from './helpers/index.js';
-import mimeParser, { normalizeLineBreaks, render } from '../src/mimeparser.js';
+import mimeParser, { normalizeLineBreaks, render, MAX_NESTING } from '../src/mimeparser.js';
+import type { MimeNode } from '../src/mimeparser.js';
+import type { Attribute } from '../src/types.js';
 import bodystructure from '../src/bodystructure.js';
 import envelope from '../src/envelope.js';
 import addressparser from '../src/addressparser.js';
@@ -216,6 +218,158 @@ describe('MIME parser', () => {
         assert.strictEqual(result.length, 1);
         assert.strictEqual(result[0].name, 'g');
         assert.strictEqual(result[0].group!.length, 1);
+    });
+});
+
+// A message whose multiparts nest `depth` levels deep, each the only part of the one above it
+const nestedMultiparts = (depth: number) => {
+    let head = 'From: a@example.com\r\nSubject: deep\r\n';
+    let tail = '';
+    for (let i = 0; i < depth; i++) {
+        head += `Content-Type: multipart/mixed; boundary="b${i}"\r\n\r\n--b${i}\r\n`;
+        tail = `\r\n--b${i}--\r\n` + tail;
+    }
+    return head + 'Content-Type: text/plain\r\n\r\nhello' + tail;
+};
+
+// A message that embeds a message/rfc822 part in a multipart, `depth` times
+const nestedMessages = (depth: number): string => {
+    let head = 'From: a@example.com\r\n';
+    let tail = '';
+    for (let i = 0; i < depth; i++) {
+        head += `Subject: l${i}\r\nContent-Type: multipart/mixed; boundary="b${i}"\r\n\r\n--b${i}\r\nContent-Type: message/rfc822\r\n\r\n`;
+        tail = `\r\n--b${i}--\r\n` + tail;
+    }
+    return head + 'Content-Type: text/plain\r\n\r\nhello' + tail;
+};
+
+// Follows the first part of every BODYSTRUCTURE list (and the body of every message/rfc822 part) to the innermost
+// one: how many levels it passed, and that part
+const innermost = (list: Attribute[]) => {
+    let levels = 0;
+    for (;;) {
+        if (Array.isArray(list[0])) {
+            list = list[0] as Attribute[];
+        } else if (list[0] === 'MESSAGE' && Array.isArray(list[8])) {
+            list = list[8] as Attribute[];
+        } else {
+            return { levels, part: list };
+        }
+        levels++;
+    }
+};
+
+describe('Deeply nested messages', () => {
+    it('stop splitting parts at 100 levels of nesting, like Dovecot', () => {
+        const raw = nestedMultiparts(2000);
+        const tree = mimeParser(raw);
+        let node: MimeNode = tree;
+        let level = 0;
+        while (node.childNodes) {
+            node = node.childNodes[0];
+            level++;
+        }
+        assert.strictEqual(MAX_NESTING, 100);
+        assert.strictEqual(level, MAX_NESTING - 1);
+        assert.strictEqual(node.truncated, true);
+        assert.strictEqual(node.multipart, false);
+        // the parts it would have had are its body, so nothing of the message is lost
+        assert.ok(node.body.startsWith('--b99\r\nContent-Type: multipart/mixed; boundary="b100"\r\n'));
+        assert.ok(node.body.endsWith('\r\n--b100--\r\n\r\n--b99--\r\n'));
+        assert.strictEqual(render(tree), raw);
+
+        const { levels, part } = innermost(structure(raw));
+        assert.strictEqual(levels, MAX_NESTING - 1);
+        assert.deepStrictEqual(part, ['APPLICATION', 'OCTET-STREAM', ['BOUNDARY', 'b99'], null, null, '7BIT', node.body.length, null, null, null]);
+    });
+
+    it('nest 99 levels of multiparts fully', () => {
+        const { levels, part } = innermost(structure(nestedMultiparts(MAX_NESTING - 1)));
+        assert.strictEqual(levels, MAX_NESTING - 1);
+        assert.deepStrictEqual(part.slice(0, 2), ['TEXT', 'PLAIN']);
+    });
+
+    it('count message/rfc822 parts towards the nesting levels', () => {
+        const raw = nestedMessages(80);
+        const { levels, part } = innermost(structure(raw));
+        assert.strictEqual(levels, MAX_NESTING - 1);
+        // the message/rfc822 part at the last level, 50 levels of multiparts and 49 of messages down
+        assert.deepStrictEqual(part.slice(0, 6), ['APPLICATION', 'OCTET-STREAM', null, null, null, '7BIT']);
+        assert.ok(JSON.stringify(structure(raw)).includes('"l49"'));
+        assert.ok(!JSON.stringify(structure(raw)).includes('"l50"'));
+        assert.strictEqual(render(mimeParser(raw)), raw);
+    });
+
+    it('are parsed and described in linear time', () => {
+        const raw = nestedMultiparts(50000);
+        const start = Date.now();
+        const list = structure(raw);
+        assert.ok(Date.now() - start < 2000, 'took ' + (Date.now() - start) + 'ms');
+        assert.strictEqual(innermost(list).levels, MAX_NESTING - 1);
+    });
+});
+
+describe('FETCH of a message nested 2000 levels deep', () => {
+    const raw = nestedMultiparts(2000);
+    const ctx = setupServer(() => ({ plugins: ['BINARY'], storage: { INBOX: { messages: [{ raw, uid: 1 }] } } }));
+    const section = Array(MAX_NESTING - 1)
+        .fill(1)
+        .join('.');
+
+    it('sends BODYSTRUCTURE, BODY and the innermost part', (t, done) => {
+        ctx.run(
+            [
+                'A1 LOGIN testuser testpass',
+                'A2 EXAMINE INBOX',
+                'A3 FETCH 1 (BODYSTRUCTURE)',
+                'A4 FETCH 1 (BODY)',
+                `A5 FETCH 1 (BODY[${section}] BINARY.SIZE[${section}])`,
+                'A6 SEARCH BODY hello',
+                'ZZ LOGOUT'
+            ],
+            resp => {
+                resp = resp.toString('binary');
+                assertTagged(resp, { A3: 'OK', A4: 'OK', A5: 'OK', A6: 'OK' });
+                const body = mimeParser(raw);
+                let node = body;
+                while (node.childNodes) {
+                    node = node.childNodes[0];
+                }
+                const size = node.body.length;
+                assert.match(
+                    resp,
+                    new RegExp(
+                        `^\\* 1 FETCH \\(BODYSTRUCTURE \\({${MAX_NESTING}}"APPLICATION" "OCTET-STREAM" \\("BOUNDARY" "b99"\\) NIL NIL "7BIT" ${size} NIL NIL NIL\\) "MIXED" `,
+                        'm'
+                    )
+                );
+                assert.match(
+                    resp,
+                    new RegExp(
+                        `^\\* 1 FETCH \\(BODY \\({${MAX_NESTING}}"APPLICATION" "OCTET-STREAM" \\("BOUNDARY" "b99"\\) NIL NIL "7BIT" ${size}\\) "MIXED"\\) "MIXED"\\)`,
+                        'm'
+                    )
+                );
+                assert.ok(resp.includes(`BODY[${section}] {${size}}\r\n${node.body}`));
+                assert.ok(resp.includes(`BINARY.SIZE[${section}] ${size}`));
+                assert.match(resp, /^\* SEARCH 1\r$/m);
+                done();
+            }
+        );
+    });
+
+    it('gives the structure to the control API', () => {
+        const { structure: tree, bodystructure: list } = ctx.server.control.getMessage('INBOX', 1, { structure: true });
+        let part = tree!;
+        let levels = 0;
+        while (part.parts) {
+            part = part.parts[0];
+            levels++;
+        }
+        assert.strictEqual(levels, MAX_NESTING - 1);
+        assert.strictEqual(part.part, section);
+        assert.strictEqual(part.type, 'application/octet-stream');
+        assert.ok(list!.startsWith('('.repeat(MAX_NESTING) + '"APPLICATION" "OCTET-STREAM"'));
     });
 });
 
