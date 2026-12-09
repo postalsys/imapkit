@@ -91,7 +91,7 @@
     },
     "devDependencies": {
         "@eslint/js": "10.0.1",
-        "@postalsys/dav-client": "1.0.0",
+        "@postalsys/dav-client": "1.0.1",
         "@types/node": "22.20.7",
         "@types/smtp-server": "3.5.13",
         "buffer": "6.0.3",
