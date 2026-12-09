@@ -26,6 +26,7 @@ import {
 import type { FlagMode, UidValidityOptions } from './store-operations.js';
 import { checkOutcome } from './oauth/policy.js';
 import { storeSettingError } from './mail-store.js';
+import { prepareStorage } from './storage-copy.js';
 import { Stats } from './stats.js';
 import type { StatsReport } from './stats.js';
 import type { MailStore } from './mail-store.js';
@@ -883,16 +884,15 @@ class Control {
     addUser(name: string, options: UserOptions & { storage?: UserData['storage'] }): void {
         this.checkNewName(name);
         const storage = options && options.storage;
-        // userData() refuses store with storage before the storage is copied
-        const user = this.userData(storage === undefined ? {} : { storage }, options, name);
+        let prepared: UserData['storage'];
         if (storage !== undefined) {
             try {
-                user.storage = this.server.prepareStorage(storage);
+                prepared = prepareStorage(storage);
             } catch (err) {
                 throw new ImapKitError('storage: ' + (err as Error).message, 'INVALID');
             }
         }
-        this.server.users[name] = user;
+        this.server.users[name] = this.userData(prepared === undefined ? {} : { storage: prepared }, options, name);
         this.server.usersChanged();
     }
 

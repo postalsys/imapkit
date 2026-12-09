@@ -55,8 +55,7 @@ class MailStore {
     messageCount(): number {
         let count = 0;
         for (const path in this.folderCache) {
-            const messages = this.folderCache[path].messages;
-            count += messages ? messages.length : 0;
+            count += this.folderCache[path].messages.length;
         }
         return count;
     }
