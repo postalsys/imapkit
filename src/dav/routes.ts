@@ -10,8 +10,11 @@
  * challenge first (`WWW-Authenticate: Basic`); a path names its user, and a user reaches only its own.
  *
  * Methods: OPTIONS, PROPFIND (Depth 0 and 1), PROPPATCH, MKCALENDAR, extended MKCOL, GET, HEAD, PUT (If-Match,
- * If-None-Match: *), DELETE, and REPORT calendar-query (comp-filter, time-range with series expanded, prop-filter
- * text-match), calendar-multiget, addressbook-query, addressbook-multiget and sync-collection (RFC 6578).
+ * If-None-Match: *), DELETE, POST (managed attachments, RFC 8607 in src/dav/attachments.ts, and free-busy requests to
+ * the scheduling outbox), and REPORT calendar-query (comp-filter, time-range with series expanded, prop-filter
+ * text-match, calendar-data with expand), calendar-multiget, addressbook-query, addressbook-multiget and
+ * sync-collection (RFC 6578). Meetings between the server's users are scheduled on the server (RFC 6638,
+ * src/dav/schedule.ts).
  */
 
 import http from 'node:http';
@@ -36,6 +39,19 @@ import {
     storedSize,
     type DavState
 } from './attachments.js';
+import {
+    INBOX_LIMIT,
+    INBOX_SIZE_LIMIT,
+    addressOf,
+    freeBusyReply,
+    freeBusyWindow,
+    localUser,
+    schedule,
+    type BusyPeriod,
+    type InboxMessage,
+    type SchedulingView,
+    type ViewOf
+} from './schedule.js';
 import { NS, NS_ATTRS, XML_DECL, XmlError, child, childrenOf, el, escapeXml, parseXml, prefixed, type XmlElement } from './xml.js';
 import {
     CONTACT_KEYS,
@@ -68,7 +84,7 @@ const SYNC_PREFIX = 'https://imapkit.invalid/ns/sync/';
 const NAME_LIMIT = 255;
 const MULTIGET_LIMIT = 1000;
 
-const DAV_HEADER = '1, 3, extended-mkcol, calendar-access, calendar-managed-attachments, addressbook';
+const DAV_HEADER = '1, 3, extended-mkcol, calendar-access, calendar-auto-schedule, calendar-managed-attachments, addressbook';
 const ALLOW = 'OPTIONS, GET, HEAD, POST, PUT, DELETE, PROPFIND, PROPPATCH, MKCALENDAR, MKCOL, REPORT';
 
 class DavError extends Error {
@@ -95,6 +111,8 @@ type Family = 'calendars' | 'addressbooks';
 
 type Resource =
     | { type: 'root' | 'principal'; href: string }
+    | { type: 'inbox' | 'outbox'; href: string }
+    | { type: 'message'; href: string; name: string; message: InboxMessage }
     | { type: 'home'; href: string; family: Family }
     | { type: 'collection'; href: string; family: Family; collection: PimCollection }
     | { type: 'object'; href: string; family: Family; collection: PimCollection; item: PimItem };
@@ -162,7 +180,12 @@ function propFilterMatches(filter: XmlElement, ns: string, values: string[]): bo
     return filter.attrs.test === 'allof' ? matches.every(match => textMatches(match, values)) : matches.some(match => textMatches(match, values));
 }
 
-class DavView {
+/** The scheduling inbox and outbox of a calendar home (RFC 6638), names no collection a client makes can take */
+const BOXES = ['inbox', 'outbox'];
+
+const MAX_FREEBUSY_WINDOW = 62 * 86400000;
+
+class DavView implements SchedulingView {
     server: IMAPServer;
     user: string;
     pim: PimStore;
@@ -232,10 +255,13 @@ class DavView {
         if (collectionSegment === undefined) {
             return { resource: { type: 'home', href: this.homeHref(family), family } };
         }
-        const collection = this.findCollection(family, collectionSegment);
         if (rest.length) {
             throw new DavError(404, 'Not found');
         }
+        if (family === 'calendars' && BOXES.includes(collectionSegment)) {
+            return this.resolveBox(collectionSegment as 'inbox' | 'outbox', name);
+        }
+        const collection = this.findCollection(family, collectionSegment);
         if (name === undefined) {
             return {
                 resource: collection ? { type: 'collection', href: this.collectionHref(collection), family, collection } : null,
@@ -254,6 +280,20 @@ class DavView {
             name
         };
     }
+
+    resolveBox(box: 'inbox' | 'outbox', name: string | undefined): ReturnType<DavView['resolve']> {
+        const href = `${this.homeHref('calendars')}${box}/`;
+        if (name === undefined) {
+            return { resource: { type: box, href } };
+        }
+        if (box === 'outbox') {
+            throw new DavError(404, 'Not found');
+        }
+        const message = this.inbox()[name];
+        return { resource: message ? { type: 'message', href: href + encodeSegment(name), name, message } : null };
+    }
+
+    inbox = (): Record<string, InboxMessage> => (this.dav.inbox ??= {});
 
     // -- resource content
 
@@ -348,8 +388,19 @@ class DavView {
                     return `<d:href>${escapeXml(this.homeHref('addressbooks'))}</d:href>`;
                 case 'c:calendar-user-address-set':
                     return `<d:href>mailto:${escapeXml(this.user)}</d:href><d:href>${escapeXml(this.principalHref())}</d:href>`;
+                case 'c:schedule-inbox-URL':
+                case 'c:schedule-outbox-URL':
+                    return `<d:href>${escapeXml(`${this.homeHref('calendars')}${key === 'c:schedule-inbox-URL' ? 'inbox' : 'outbox'}/`)}</d:href>`;
+                case 'c:calendar-user-type':
+                    return resource.type === 'principal' ? 'INDIVIDUAL' : undefined;
             }
             return undefined;
+        }
+        if (resource.type === 'inbox' || resource.type === 'outbox') {
+            return this.boxProperty(resource.type, key);
+        }
+        if (resource.type === 'message') {
+            return this.messageProperty(resource.message, key);
         }
         if (resource.type === 'home') {
             switch (key) {
@@ -413,6 +464,42 @@ class DavView {
                 return item.kind === 'contact' ? undefined : escapeXml(this.text(item));
             case 'card:address-data':
                 return item.kind === 'contact' ? escapeXml(this.text(item)) : undefined;
+        }
+        return undefined;
+    }
+
+    boxProperty(box: 'inbox' | 'outbox', key: string): string | undefined {
+        switch (key) {
+            case 'd:resourcetype':
+                return `<d:collection/><c:schedule-${box}/>`;
+            case 'd:displayname':
+                return box === 'inbox' ? 'Inbox' : 'Outbox';
+            case 'c:schedule-default-calendar-URL':
+                return box === 'inbox' ? `<d:href>${escapeXml(this.collectionHref(this.pim.primary('calendar')))}</d:href>` : undefined;
+            case 'cs:getctag': {
+                const messages = Object.values(this.inbox());
+                return box === 'inbox'
+                    ? escapeXml(`${messages.length}-${messages.reduce((last, entry) => (entry.at > last ? entry.at : last), '')}`)
+                    : undefined;
+            }
+        }
+        return undefined;
+    }
+
+    messageProperty(message: InboxMessage, key: string): string | undefined {
+        switch (key) {
+            case 'd:resourcetype':
+                return '';
+            case 'd:getetag':
+                return escapeXml(messageEtag(message));
+            case 'd:getcontenttype':
+                return 'text/calendar; charset=utf-8';
+            case 'd:getcontentlength':
+                return String(Buffer.byteLength(message.text));
+            case 'd:getlastmodified':
+                return new Date(message.at).toUTCString();
+            case 'c:calendar-data':
+                return escapeXml(message.text);
         }
         return undefined;
     }
@@ -495,9 +582,15 @@ class DavView {
 
     children(resource: Resource): Resource[] {
         if (resource.type === 'home') {
-            return Object.values(this.pim.state.collections)
+            const collections: Resource[] = Object.values(this.pim.state.collections)
                 .filter(collection => FAMILY_KINDS[resource.family].includes(collection.kind))
                 .map(collection => ({ type: 'collection', href: this.collectionHref(collection), family: resource.family, collection }));
+            const boxes: Resource[] =
+                resource.family === 'calendars' ? BOXES.map(box => ({ type: box as 'inbox' | 'outbox', href: `${resource.href}${box}/` })) : [];
+            return [...collections, ...boxes];
+        }
+        if (resource.type === 'inbox') {
+            return Object.entries(this.inbox()).map(([name, message]) => ({ type: 'message', href: resource.href + encodeSegment(name), name, message }));
         }
         if (resource.type === 'collection') {
             return this.objects(resource.collection).map(item => ({
@@ -637,7 +730,7 @@ class DavView {
         return { status: 201, headers: { Location: this.collectionHref(collection) } };
     }
 
-    remove(resource: Resource, ifMatch: string | undefined): Answer {
+    remove(resource: Resource, ifMatch: string | undefined, scheduleReply = true): Answer {
         if (resource.type === 'collection') {
             if (resource.collection.primary) {
                 throw new DavError(403, 'The default collection can not be deleted');
@@ -646,20 +739,37 @@ class DavView {
             delete this.dav.collections[resource.collection.id];
             return { status: 204 };
         }
+        if (resource.type === 'message') {
+            checkIfMatch(ifMatch, messageEtag(resource.message));
+            delete this.inbox()[resource.name];
+            return { status: 204 };
+        }
         if (resource.type !== 'object') {
             throw new DavError(403, 'This resource can not be deleted');
         }
         checkIfMatch(ifMatch, this.etag(resource.item));
         const files = this.managedIds(resource.item);
+        const before = resource.item.kind === 'event' ? parseComponent(this.text(resource.item)) : null;
         for (const exception of this.exceptions(resource.item)) {
             this.pim.deleteItem(exception.id);
         }
         this.pim.deleteItem(resource.item.id);
         this.releaseAttachments(files);
+        if (before) {
+            schedule(this.server, this.viewOf, this.user, before, null, scheduleReply);
+        }
         return { status: 204 };
     }
 
     get(resource: Resource, head: boolean): Answer {
+        if (resource.type === 'message') {
+            return {
+                status: 200,
+                body: head ? undefined : resource.message.text,
+                contentType: 'text/calendar; charset=utf-8',
+                headers: { ETag: messageEtag(resource.message), ...(head ? { 'Content-Length': String(Buffer.byteLength(resource.message.text)) } : {}) }
+            };
+        }
         if (resource.type !== 'object') {
             throw new DavError(405, 'Collections have no content to GET', '', { Allow: ALLOW });
         }
@@ -676,7 +786,11 @@ class DavView {
         };
     }
 
-    put(target: ReturnType<DavView['resolve']>, body: Buffer, headers: { ifMatch?: string | undefined; ifNoneMatch?: string | undefined }): Answer {
+    put(
+        target: ReturnType<DavView['resolve']>,
+        body: Buffer,
+        headers: { ifMatch?: string | undefined; ifNoneMatch?: string | undefined; scheduleReply?: boolean | undefined }
+    ): Answer {
         const collection = target.collection;
         if (!collection || target.name === undefined) {
             throw new DavError(405, 'Resources are PUT into a calendar, task list or address book');
@@ -706,6 +820,7 @@ class DavView {
             );
         }
         const before = existing ? this.managedIds(existing) : [];
+        const earlier = existing && existing.kind === 'event' ? parseComponent(this.text(existing)) : null;
         const written =
             collection.kind === 'addressbook' ? this.writeContact(collection, parsed, existing) : this.writeCalendarObject(collection, parsed, existing);
         this.releaseAttachments(before);
@@ -715,6 +830,9 @@ class DavView {
         }
         // the text is served back as written until another view changes the item
         written.data.dav = { text, signature: this.signature(written) };
+        if (written.kind === 'event') {
+            schedule(this.server, this.viewOf, this.user, earlier, parsed, headers.scheduleReply !== false);
+        }
         return { status: existing ? 204 : 201, headers: { ETag: this.etag(written) } };
     }
 
@@ -821,6 +939,107 @@ class DavView {
         }
         const change: Record<string, any> = Object.fromEntries(keys.map(key => [key, undefined]));
         return this.pim.updateItem(existing.id, { ...change, ...data, dav: undefined });
+    }
+
+    // -- scheduling (RFC 6638, src/dav/schedule.ts)
+
+    viewOf: ViewOf = (user, fn) => this.server.withStore(this.server.getStore(user), () => fn(new DavView(this.server, user)));
+
+    findByUid(uid: string): PimItem | undefined {
+        for (const collection of this.pim.collections('calendar')) {
+            const found = this.objects(collection).find(item => this.uidOf(item) === uid);
+            if (found) {
+                return found;
+            }
+        }
+        return undefined;
+    }
+
+    writeCopy(calendar: Component, existing: PimItem | undefined): void {
+        const collection = existing ? this.pim.collection(existing.collection) : this.pim.primary('calendar');
+        const text = serialize(componentLines(calendar));
+        const written = this.writeCalendarObject(collection, parseComponent(text), existing || null);
+        written.data.dav = { text, signature: this.signature(written) };
+    }
+
+    deliver(text: string): void {
+        const inbox = this.inbox();
+        inbox[`${crypto.randomBytes(12).toString('hex')}.ics`] = { text, at: new Date().toISOString() };
+        // newest first: what the limits keep
+        const names = Object.keys(inbox).sort((a, b) => (inbox[a].at < inbox[b].at ? 1 : -1));
+        let size = 0;
+        names.forEach((name, i) => {
+            size += Buffer.byteLength(inbox[name].text);
+            if (i >= INBOX_LIMIT || (i > 0 && size > INBOX_SIZE_LIMIT)) {
+                delete inbox[name];
+            }
+        });
+    }
+
+    /** The busy times of the account's calendars in a window, the free and cancelled events left out */
+    busyTimes(from: number, to: number): BusyPeriod[] {
+        const busy: BusyPeriod[] = [];
+        for (const collection of this.pim.collections('calendar')) {
+            for (const item of this.pim.items(collection.id)) {
+                if (item.data.cancelled || item.data.showAs === 'free') {
+                    continue;
+                }
+                const start = Date.parse(item.data.start);
+                const end = Date.parse(item.data.end);
+                let spans: { start: number; end: number }[] = [{ start, end }];
+                if (item.data.recurrence && !item.data.seriesId) {
+                    try {
+                        spans = expand(parseSeries(item.data.recurrence), start, end, from, to, OCCURRENCE_LIMIT, seriesZone(item));
+                    } catch {
+                        spans = [{ start, end }];
+                    }
+                }
+                for (const span of spans) {
+                    if (span.start < to && span.end > from) {
+                        busy.push({ start: Math.max(span.start, from), end: Math.min(span.end, to), tentative: item.data.showAs === 'tentative' });
+                    }
+                }
+            }
+        }
+        return busy.sort((a, b) => a.start - b.start);
+    }
+
+    /** POST of a VFREEBUSY request to the scheduling outbox: the busy times of every attendee that is a user here */
+    freeBusy(body: Buffer): Answer {
+        const invalid = (message: string) => new DavError(400, message, el(NS.c, 'valid-calendar-data'));
+        let request: Component;
+        try {
+            request = parseComponent(body.toString('utf-8'));
+        } catch (err) {
+            throw invalid((err as Error).message);
+        }
+        const query = request.components.find(component => component.name === 'VFREEBUSY');
+        if (request.name !== 'VCALENDAR' || (propertyText(request, 'METHOD') || '').toUpperCase() !== 'REQUEST' || !query) {
+            throw invalid('The outbox takes a VFREEBUSY with METHOD:REQUEST');
+        }
+        const organizer = findProperties(query, 'ORGANIZER')[0];
+        if (!organizer || addressOf(organizer.value) !== this.user.toLowerCase()) {
+            throw new DavError(403, 'The ORGANIZER of a request is the account itself', el(NS.c, 'organizer-allowed'));
+        }
+        const window = freeBusyWindow(query);
+        if (!window || window.to <= window.from || window.to - window.from > MAX_FREEBUSY_WINDOW || !inRange(window.from) || !inRange(window.to)) {
+            throw invalid('A request names a window of at most 62 days between 1900 and 2200');
+        }
+        const attendees = findProperties(query, 'ATTENDEE');
+        if (!attendees.length || attendees.length > 100) {
+            throw invalid('A request names 1 to 100 attendees');
+        }
+        const responses = attendees.map(attendee => {
+            const owner = localUser(this.server, attendee.value);
+            const head = `<c:response><c:recipient><d:href>${escapeXml(attendee.value)}</d:href></c:recipient>`;
+            if (!owner) {
+                return `${head}<c:request-status>3.7;Invalid calendar user</c:request-status></c:response>`;
+            }
+            const busy = this.viewOf(owner, view => (view as DavView).busyTimes(window.from, window.to));
+            const reply = freeBusyReply(query, addressOf(attendee.value), organizer, window.from, window.to, busy);
+            return `${head}<c:request-status>2.0;Success</c:request-status><c:calendar-data>${escapeXml(reply)}</c:calendar-data></c:response>`;
+        });
+        return { status: 200, body: `${XML_DECL}<c:schedule-response ${NS_ATTRS}>${responses.join('')}</c:schedule-response>` };
     }
 
     // -- managed attachments (RFC 8607)
@@ -1152,6 +1371,8 @@ class DavView {
     }
 }
 
+const messageEtag = (message: InboxMessage) => `"${crypto.createHash('sha1').update(message.text).digest('hex').slice(0, 16)}"`;
+
 /** The properties of a component an expanded instance writes anew */
 const TIMING = new Set(['DTSTART', 'DTEND', 'DURATION', 'RRULE', 'RDATE', 'EXRULE', 'EXDATE', 'RECURRENCE-ID']);
 
@@ -1338,7 +1559,11 @@ export function createDavServer(
             const header = (name: string) => (typeof req.headers[name] === 'string' ? (req.headers[name] as string) : undefined);
             switch (method) {
                 case 'PUT':
-                    return view.put(target, raw, { ifMatch: header('if-match'), ifNoneMatch: header('if-none-match') });
+                    return view.put(target, raw, {
+                        ifMatch: header('if-match'),
+                        ifNoneMatch: header('if-none-match'),
+                        scheduleReply: (header('schedule-reply') || '').trim().toUpperCase() !== 'F'
+                    });
                 case 'MKCALENDAR':
                 case 'MKCOL':
                     return view.mkcollection(method, target, xml);
@@ -1357,8 +1582,11 @@ export function createDavServer(
                 case 'HEAD':
                     return view.get(resource, method === 'HEAD');
                 case 'DELETE':
-                    return view.remove(resource, header('if-match'));
+                    return view.remove(resource, header('if-match'), (header('schedule-reply') || '').trim().toUpperCase() !== 'F');
                 case 'POST':
+                    if (resource.type === 'outbox') {
+                        return view.freeBusy(raw);
+                    }
                     return view.post(resource, url.searchParams, raw, {
                         ifMatch: header('if-match'),
                         contentType: header('content-type'),

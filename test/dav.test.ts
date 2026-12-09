@@ -362,6 +362,175 @@ describe('CalDAV and CardDAV', () => {
         assert.strictEqual(textOf(props[0].props['max-attachment-size']), String(8 * 1024 * 1024));
     });
 
+    it('schedules meetings between its users (RFC 6638): invitations, replies, cancellations and free-busy', async () => {
+        const options = await raw('/dav/calendars/alice@example.com/', { method: 'OPTIONS' });
+        assert.match(options.headers.get('dav') || '', /calendar-auto-schedule/);
+        const principal = await client().propfind(
+            '/dav/principals/alice@example.com/',
+            ['c:schedule-inbox-URL', 'c:schedule-outbox-URL', 'c:calendar-user-type'],
+            0
+        );
+        assert.match(JSON.stringify(principal[0].props['schedule-inbox-URL']), /\/dav\/calendars\/alice@example\.com\/inbox\//);
+        assert.match(JSON.stringify(principal[0].props['schedule-outbox-URL']), /\/dav\/calendars\/alice@example\.com\/outbox\//);
+        assert.strictEqual(textOf(principal[0].props['calendar-user-type']), 'INDIVIDUAL');
+        const home = await client().propfind('/dav/calendars/alice@example.com/', ['d:resourcetype'], 1);
+        assert.ok(home.some(entry => entry.href.endsWith('/inbox/') && 'schedule-inbox' in (entry.props.resourcetype as object)));
+        // a client can not make a collection under the name of a box
+        assert.strictEqual((await raw('/dav/calendars/alice@example.com/inbox/', { method: 'MKCALENDAR' })).status, 405);
+
+        const aliceCalendar = (server.control.account('alice@example.com').pimCollections('calendar') as { id: string }[])[0];
+        const bobCalendar = (server.control.account('bob@example.com').pimCollections('calendar') as { id: string }[])[0];
+        const alicePath = `/dav/calendars/alice@example.com/${aliceCalendar.id}/meeting.ics`;
+        const meeting = EVENT('meeting@test', 'Planning', '20240702T090000Z', '20240702T100000Z', [
+            'ORGANIZER;CN=Alice:mailto:alice@example.com',
+            'ATTENDEE;PARTSTAT=ACCEPTED:mailto:alice@example.com',
+            'ATTENDEE;CN=Bob;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:BOB@example.com',
+            'ATTENDEE;PARTSTAT=NEEDS-ACTION:mailto:carol@elsewhere.example'
+        ]);
+        assert.strictEqual((await raw(alicePath, { method: 'PUT', body: meeting, headers: { 'Content-Type': ICS } })).status, 201);
+        const bobCopy = () =>
+            (server.control.account('bob@example.com').pimItems(bobCalendar.id) as { id: string; data: Record<string, any> }[]).find(
+                entry => entry.data.uid === 'meeting@test'
+            );
+        const aliceCopy = () =>
+            (server.control.account('alice@example.com').pimItems(aliceCalendar.id) as { data: Record<string, any> }[]).find(
+                entry => entry.data.uid === 'meeting@test'
+            )!;
+        // the invitation is in Bob's calendar and his inbox
+        assert.strictEqual(bobCopy()?.data.title, 'Planning');
+        assert.strictEqual(bobCopy()?.data.response, 'notResponded');
+        const inbox = async (user: string) => {
+            const listing = await client(user).propfind(`/dav/calendars/${user}/inbox/`, ['c:calendar-data'], 1);
+            return listing
+                .filter(entry => !entry.href.endsWith('/inbox/'))
+                .map(entry => ({ href: entry.href, text: textOf(entry.props['calendar-data']) || '' }));
+        };
+        let bobInbox = await inbox('bob@example.com');
+        assert.strictEqual(bobInbox.length, 1);
+        assert.match(bobInbox[0].text, /METHOD:REQUEST/);
+        assert.match(bobInbox[0].text, /SUMMARY:Planning/);
+        assert.strictEqual((await inbox('alice@example.com')).length, 0);
+
+        // Bob accepts: Alice's copy records it and she gets a REPLY with only Bob in it
+        const bobPath = `/dav/calendars/bob@example.com/${bobCalendar.id}/${bobCopy()!.id}.ics`;
+        let text = await (await raw(bobPath, { user: 'bob@example.com' })).text();
+        assert.strictEqual(
+            (
+                await raw(bobPath, {
+                    user: 'bob@example.com',
+                    method: 'PUT',
+                    body: text.replace('PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:BOB', 'PARTSTAT=ACCEPTED:mailto:BOB'),
+                    headers: { 'Content-Type': ICS }
+                })
+            ).status,
+            204
+        );
+        assert.strictEqual(aliceCopy().data.attendees.find((entry: any) => entry.address === 'bob@example.com').response, 'accepted');
+        const aliceInbox = await inbox('alice@example.com');
+        assert.strictEqual(aliceInbox.length, 1);
+        assert.match(aliceInbox[0].text, /METHOD:REPLY/);
+        assert.match(aliceInbox[0].text, /PARTSTAT=ACCEPTED:mailto:BOB@example\.com/);
+        assert.doesNotMatch(aliceInbox[0].text, /carol/);
+        // an inbox message is read and deleted like any resource
+        assert.strictEqual((await raw(new URL(aliceInbox[0].href, base).pathname)).status, 200);
+        assert.strictEqual((await raw(new URL(aliceInbox[0].href, base).pathname, { method: 'DELETE' })).status, 204);
+        assert.strictEqual((await inbox('alice@example.com')).length, 0);
+
+        // a change Bob keeps quiet (Schedule-Reply: F) reaches nobody
+        text = await (await raw(bobPath, { user: 'bob@example.com' })).text();
+        await raw(bobPath, {
+            user: 'bob@example.com',
+            method: 'PUT',
+            body: text.replace('PARTSTAT=ACCEPTED:mailto:BOB', 'PARTSTAT=TENTATIVE:mailto:BOB'),
+            headers: { 'Content-Type': ICS, 'Schedule-Reply': 'F' }
+        });
+        assert.strictEqual(aliceCopy().data.attendees.find((entry: any) => entry.address === 'bob@example.com').response, 'accepted');
+
+        // Alice moves the meeting: Bob's copy follows, with the status Alice knows of
+        text = await (await raw(alicePath)).text();
+        await raw(alicePath, { method: 'PUT', body: text.replace('SUMMARY:Planning', 'SUMMARY:Planning moved'), headers: { 'Content-Type': ICS } });
+        assert.strictEqual(bobCopy()?.data.title, 'Planning moved');
+        assert.strictEqual(bobCopy()?.data.response, 'accepted');
+        bobInbox = await inbox('bob@example.com');
+        assert.strictEqual(bobInbox.length, 2);
+
+        // Bob taken out of the meeting: his copy is cancelled and he gets a CANCEL
+        text = await (await raw(alicePath)).text();
+        const without = text
+            .replace(/\r\n /g, '')
+            .split('\r\n')
+            .filter(line => !/mailto:BOB/i.test(line))
+            .join('\r\n');
+        await raw(alicePath, { method: 'PUT', body: without, headers: { 'Content-Type': ICS } });
+        assert.strictEqual(bobCopy()?.data.cancelled, true);
+        bobInbox = await inbox('bob@example.com');
+        assert.ok(bobInbox.some(entry => /METHOD:CANCEL/.test(entry.text)));
+
+        // invited again, Bob deletes his copy, which declines it
+        await raw(alicePath, { method: 'PUT', body: meeting, headers: { 'Content-Type': ICS } });
+        assert.ok(!bobCopy()?.data.cancelled);
+        assert.strictEqual((await raw(bobPath, { user: 'bob@example.com', method: 'DELETE' })).status, 204);
+        assert.strictEqual(aliceCopy().data.attendees.find((entry: any) => entry.address === 'bob@example.com').response, 'declined');
+
+        // free-busy through the outbox, for Bob and an address that is no user here
+        await raw(alicePath, { method: 'PUT', body: meeting, headers: { 'Content-Type': ICS } });
+        const freeBusy = (organizer: string) =>
+            raw('/dav/calendars/alice@example.com/outbox/', {
+                method: 'POST',
+                headers: { 'Content-Type': ICS },
+                body: [
+                    'BEGIN:VCALENDAR',
+                    'VERSION:2.0',
+                    'PRODID:-//Test//EN',
+                    'METHOD:REQUEST',
+                    'BEGIN:VFREEBUSY',
+                    'UID:fb@test',
+                    'DTSTAMP:20240101T000000Z',
+                    'DTSTART:20240702T000000Z',
+                    'DTEND:20240703T000000Z',
+                    `ORGANIZER:mailto:${organizer}`,
+                    'ATTENDEE:mailto:bob@example.com',
+                    'ATTENDEE:mailto:nobody@elsewhere.example',
+                    'END:VFREEBUSY',
+                    'END:VCALENDAR',
+                    ''
+                ].join('\r\n')
+            });
+        const answer = await freeBusy('alice@example.com');
+        assert.strictEqual(answer.status, 200);
+        const xml = await answer.text();
+        assert.match(xml, /2\.0;Success/);
+        assert.match(xml, /FREEBUSY;FBTYPE=BUSY:20240702T090000Z\/20240702T100000Z/);
+        assert.match(xml, /3\.7;Invalid calendar user/);
+        assert.strictEqual((await freeBusy('bob@example.com')).status, 403);
+        assert.strictEqual((await raw('/dav/calendars/alice@example.com/outbox/', { method: 'POST', body: 'nope' })).status, 400);
+
+        // the organizer deletes it: Bob's copy is cancelled
+        await raw(alicePath, { method: 'DELETE' });
+        assert.strictEqual(bobCopy()?.data.cancelled, true);
+
+        // Bob can not reach an event of Alice's through its UID: not as its organizer, nor as an attendee it does not list
+        const ownPath = `/dav/calendars/alice@example.com/${aliceCalendar.id}/own.ics`;
+        await raw(ownPath, { method: 'PUT', body: EVENT('own@test', 'Mine', '20240705T090000Z', '20240705T100000Z'), headers: { 'Content-Type': ICS } });
+        const bobEvent = (organizer: string, attendee: string) =>
+            raw(`/dav/calendars/bob@example.com/${bobCalendar.id}/spoof-${organizer[0]}.ics`, {
+                user: 'bob@example.com',
+                method: 'PUT',
+                body: EVENT('own@test', 'Taken', '20240705T090000Z', '20240705T100000Z', [
+                    `ORGANIZER:mailto:${organizer}`,
+                    `ATTENDEE;PARTSTAT=ACCEPTED:mailto:${attendee}`,
+                    'ATTENDEE;PARTSTAT=ACCEPTED:mailto:bob@example.com'
+                ]),
+                headers: { 'Content-Type': ICS }
+            });
+        assert.strictEqual((await bobEvent('bob@example.com', 'alice@example.com')).status, 201);
+        assert.match(await (await raw(ownPath)).text(), /SUMMARY:Mine/);
+        await raw(`/dav/calendars/bob@example.com/${bobCalendar.id}/spoof-b.ics`, { user: 'bob@example.com', method: 'DELETE' });
+        assert.strictEqual((await bobEvent('alice@example.com', 'alice@example.com')).status, 201);
+        assert.match(await (await raw(ownPath)).text(), /SUMMARY:Mine/);
+        assert.doesNotMatch(await (await raw(ownPath)).text(), /bob/);
+    });
+
     it('keeps task lists made with MKCALENDAR VTODO, and tasks in them', async () => {
         const dav = client();
         const href = '/dav/calendars/alice@example.com/chores/';

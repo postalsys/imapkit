@@ -39,6 +39,8 @@ export interface DavState {
     names: Record<string, string>;
     /** managed id -> file (RFC 8607) */
     attachments?: Record<string, StoredAttachment>;
+    /** resource name -> iTIP message of the scheduling inbox (RFC 6638) */
+    inbox?: Record<string, { text: string; at: string }>;
 }
 
 /** The DAV state of the store in scope */
