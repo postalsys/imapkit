@@ -83,4 +83,50 @@ describe('recurrence lines', () => {
         // a rule that never picks a day ends
         assert.deepStrictEqual(days(['RRULE:FREQ=YEARLY;BYMONTH=2;BYMONTHDAY=30'], '2024-01-01T10:00:00Z'), ['2024-01-01']);
     });
+
+    it('repeats on the wall clock of the event zone, across daylight saving changes and the days they skip', () => {
+        const hours = (lines: string[], start: string, zone?: string) =>
+            expand(parseSeries(lines), at(start), at(start) + 3600000, at('2024-01-01T00:00:00Z'), at('2025-01-01T00:00:00Z'), 10, zone).map(entry =>
+                new Date(entry.start).toISOString().slice(0, 16)
+            );
+        // 09:00 in Tallinn is 07:00Z in winter and 06:00Z in summer (the change was on 2024-03-31)
+        assert.deepStrictEqual(hours(['RRULE:FREQ=WEEKLY;COUNT=3'], '2024-03-24T07:00:00Z', 'Europe/Tallinn'), [
+            '2024-03-24T07:00',
+            '2024-03-31T06:00',
+            '2024-04-07T06:00'
+        ]);
+        // without a zone (or in UTC) the rule keeps the UTC time
+        assert.deepStrictEqual(hours(['RRULE:FREQ=WEEKLY;COUNT=2'], '2024-03-24T07:00:00Z'), ['2024-03-24T07:00', '2024-03-31T07:00']);
+        assert.deepStrictEqual(hours(['RRULE:FREQ=WEEKLY;COUNT=2'], '2024-03-24T07:00:00Z', 'UTC'), ['2024-03-24T07:00', '2024-03-31T07:00']);
+        // 02:30 does not exist in New York on 2024-03-10; the occurrence moves forward with the clock, to 03:30 EDT
+        assert.deepStrictEqual(hours(['RRULE:FREQ=DAILY;COUNT=3'], '2024-03-09T07:30:00Z', 'America/New_York'), [
+            '2024-03-09T07:30',
+            '2024-03-10T07:30',
+            '2024-03-11T06:30'
+        ]);
+        // an EXDATE names the instant of the occurrence in its zone
+        assert.deepStrictEqual(hours(['RRULE:FREQ=WEEKLY;COUNT=3', 'EXDATE:20240331T060000Z'], '2024-03-24T07:00:00Z', 'Europe/Tallinn'), [
+            '2024-03-24T07:00',
+            '2024-04-07T06:00'
+        ]);
+    });
+
+    it('walks a long zoned series up to a far window without asking for the offset of every early occurrence', () => {
+        const start = at('1900-01-01T08:00:00Z');
+        const from = at('2199-12-01T00:00:00Z');
+        const zoned = expand(parseSeries(['RRULE:FREQ=DAILY']), start, start + 3600000, from, at('2199-12-03T00:00:00Z'), 10, 'Europe/Berlin');
+        const plain = expand(parseSeries(['RRULE:FREQ=DAILY']), start, start + 3600000, from, at('2199-12-03T00:00:00Z'), 10);
+        // the same occurrences, counted the same: 09:00 in Berlin is 08:00Z in winter
+        assert.deepStrictEqual(
+            zoned.map(entry => [entry.index, new Date(entry.start).toISOString()]),
+            plain.map(entry => [entry.index, new Date(entry.start).toISOString()])
+        );
+        assert.strictEqual(zoned.length, 2);
+        // COUNT and UNTIL end a series that never reaches the window
+        assert.deepStrictEqual(expand(parseSeries(['RRULE:FREQ=DAILY;COUNT=5']), start, start + 1, from, from + 86400000, 10, 'Europe/Berlin'), []);
+        assert.deepStrictEqual(
+            expand(parseSeries(['RRULE:FREQ=DAILY;UNTIL=19000201T000000Z']), start, start + 1, from, from + 86400000, 10, 'Europe/Berlin'),
+            []
+        );
+    });
 });

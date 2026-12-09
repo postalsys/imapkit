@@ -4,7 +4,7 @@ const unsupported = name => () => {
     throw new Error(name + ' is not available in the browser');
 };
 
-export const createServer = unsupported('The REST API and the OAuth provider');
+export const createServer = unsupported('The REST API, the OAuth provider and the DAV server');
 export const createHash = unsupported('The REST API');
 export const timingSafeEqual = unsupported('The REST API');
 

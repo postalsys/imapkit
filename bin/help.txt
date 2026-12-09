@@ -58,6 +58,11 @@ Usage: imapkit [OPTS]
   --oauth-secure=true      Serves the OAuth provider over HTTPS with the
                            bundled localhost certificate
   --oauth-issuer=<url>     Public base URL of the OAuth provider (a tunnel)
+  --dav-port=<port>        Starts CalDAV and CardDAV over the users' calendars,
+                           contacts and tasks (Basic logins, users' passwords)
+  --dav-host=<address>     Address of the DAV server, 127.0.0.1 by default
+  --dav-secure=true        Serves CalDAV and CardDAV over HTTPS with the
+                           bundled localhost certificate
   --quirk=<name>           Makes the server behave like a known real server
                            (james-fetchgroup, james-late-fetch,
                            yahoo-quoted-sections, m365-throttle, no-uidplus,

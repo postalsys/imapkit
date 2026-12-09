@@ -5,8 +5,11 @@
  *
  * The supported subset is what the providers emulated here write: FREQ DAILY, WEEKLY, MONTHLY and YEARLY with INTERVAL,
  * COUNT or UNTIL, BYDAY (with an ordinal for monthly and yearly rules: 1MO, -1FR), BYMONTHDAY and BYMONTH, and EXDATE.
- * Anything else is refused rather than expanded wrong. Occurrences are computed in UTC from the series start.
+ * Anything else is refused rather than expanded wrong. Occurrences are computed on the wall clock of the event's zone
+ * from the series start (in UTC for an event without one).
  */
+
+import { isUtc, wallInstant, zoneOffset } from './time.js';
 
 export type Frequency = 'DAILY' | 'WEEKLY' | 'MONTHLY' | 'YEARLY';
 
@@ -50,15 +53,21 @@ const DAY = 86400000;
 export const OCCURRENCE_LIMIT = 1000;
 // periods one expansion walks at most, whatever the window: a daily series from 1900 to 2200 is about 110000
 const PERIOD_LIMIT = 200000;
+// more than any zone's offset from UTC, so a wall time this far before a window is before it in every zone
+const ZONE_SPAN = 15 * 3600000;
 
-const integers = (value: string, min: number, max: number, name: string): number[] =>
-    value.split(',').map(part => {
-        const number = Number(part);
-        if (!Number.isInteger(number) || number < min || number > max || number === 0) {
-            throw new RecurrenceError(`${name} has an invalid value: ${part}`);
-        }
-        return number;
-    });
+// a BY list without repeats: a repeated value adds nothing but candidates to every period an expansion walks
+const integers = (value: string, min: number, max: number, name: string): number[] => [
+    ...new Set(
+        value.split(',').map(part => {
+            const number = Number(part);
+            if (!Number.isInteger(number) || number < min || number > max || number === 0) {
+                throw new RecurrenceError(`${name} has an invalid value: ${part}`);
+            }
+            return number;
+        })
+    )
+];
 
 /** An iCalendar date or date-time (20240501, 20240501T090000Z) as an instant */
 function readStamp(value: string): number {
@@ -112,7 +121,7 @@ export function parseRule(value: string): Rule {
                 rule.byMonth = integers(setting, 1, 12, name);
                 break;
             case 'BYDAY':
-                rule.byDay = setting.split(',').map(part => {
+                rule.byDay = [...new Set(setting.split(','))].map(part => {
                     const match = /^([+-]?[1-5])?(SU|MO|TU|WE|TH|FR|SA)$/.exec(part);
                     if (!match) {
                         throw new RecurrenceError(`BYDAY has an invalid value: ${part}`);
@@ -241,9 +250,11 @@ function periodStarts(rule: Rule, first: number, period: number): number[] {
 
 /**
  * The occurrences of a series that overlap a window, in order. `start` and `end` are the first occurrence's; it always
- * counts as an occurrence, as in RFC 5545, even when the rule would not pick it
+ * counts as an occurrence, as in RFC 5545, even when the rule would not pick it. With a `zone` (an IANA name) the rule
+ * runs on the wall clock of that zone, so a 09:00 meeting stays at 09:00 across a daylight saving change; without one
+ * it runs in UTC
  */
-export function expand(series: Series, start: number, end: number, from: number, to: number, limit = OCCURRENCE_LIMIT): Occurrence[] {
+export function expand(series: Series, start: number, end: number, from: number, to: number, limit = OCCURRENCE_LIMIT, zone?: string): Occurrence[] {
     const { rule, exdates } = series;
     const length = end - start;
     const count = rule.count ?? Infinity;
@@ -264,13 +275,24 @@ export function expand(series: Series, start: number, end: number, from: number,
     if (!take(start)) {
         return out;
     }
+    const local = zone && !isUtc(zone) ? zone : null;
+    // the rule's periods are walked on the wall clock (an instant read as if the zone were UTC)
+    const wallStart = local ? start + zoneOffset(start, local) : start;
     // past the window, past UNTIL or COUNT: done; a rule that picks nothing for a long run (BYMONTHDAY=31 in a
     // February-only rule) ends after 100000 empty periods
     for (let period = 0, empty = 0; empty < 100000 && period < PERIOD_LIMIT; period++) {
-        const starts = periodStarts(rule, start, period).filter(instant => instant > start);
+        const starts = periodStarts(rule, wallStart, period).filter(instant => instant > wallStart);
         empty = starts.length ? 0 : empty + 1;
-        for (const instant of starts) {
-            if (!take(instant)) {
+        for (const wall of starts) {
+            if (local && wall + length + ZONE_SPAN < from) {
+                // far enough before the window that no offset brings it in: only counted, without asking Intl
+                if (wall - ZONE_SPAN > until || index >= count) {
+                    return out;
+                }
+                index++;
+                continue;
+            }
+            if (!take(local ? wallInstant(wall, local) : wall)) {
                 return out;
             }
         }

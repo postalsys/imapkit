@@ -307,6 +307,9 @@ export interface IMAPServerOptions {
     rest?: { port?: number | undefined; host?: string | undefined; token?: string | undefined } | undefined;
     /** starts the OAuth 2.0 / OpenID Connect provider with `server.start()`, see src/oauth/provider.ts */
     oauth?: OAuthOptions | undefined;
+    /** starts a CalDAV and CardDAV server with `server.start()` over the users' calendars, contacts and tasks, see
+     * src/dav/routes.ts. HTTP Basic logins with the users' passwords; https with `secure` */
+    dav?: { port?: number | undefined; host?: string | undefined; secure?: boolean | undefined } | undefined;
     credentials?: { key: string | Buffer; cert: string | Buffer } | undefined;
     debug?: boolean | undefined;
     /** with `debug`, writes only the traffic of sessions logged in as a matching user (name or `*`/`?` pattern) */
