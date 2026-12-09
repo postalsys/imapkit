@@ -1,5 +1,14 @@
 # Changelog
 
+## [6.4.0](https://github.com/postalsys/imapkit/compare/v6.3.0...v6.4.0) (2026-12-09)
+
+
+### Features
+
+* CalDAV and CardDAV emulator ([#136](https://github.com/postalsys/imapkit/issues/136)) ([2d5e25c](https://github.com/postalsys/imapkit/commit/2d5e25c81bc6a1e949391b7c4a96b66b3fd26d9f))
+* Google Calendar, People and Tasks emulators ([#135](https://github.com/postalsys/imapkit/issues/135)) ([0950e20](https://github.com/postalsys/imapkit/commit/0950e20108a21ac51ae03f3cb304ad420de1f5b3))
+* Microsoft Graph calendars, contacts and To Do ([#134](https://github.com/postalsys/imapkit/issues/134)) ([00f6b8c](https://github.com/postalsys/imapkit/commit/00f6b8c4ffd218bcdba370e751d826f2b158031c))
+
 ## [6.3.0](https://github.com/postalsys/imapkit/compare/v6.2.0...v6.3.0) (2026-12-08)
 
 
