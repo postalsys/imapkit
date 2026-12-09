@@ -290,7 +290,7 @@ describe('CalDAV and CardDAV', () => {
             headers: { 'Content-Type': ICS }
         });
         assert.strictEqual(res.status, 201);
-        let etag = res.headers.get('etag') || '';
+        const etag = res.headers.get('etag') || '';
         const add = (name: string, content: string, extra: Record<string, string> = {}) =>
             raw(path + 'files.ics?action=attachment-add', {
                 method: 'POST',
@@ -304,7 +304,6 @@ describe('CalDAV and CardDAV', () => {
         const id = res.headers.get('cal-managed-id') || '';
         assert.match(id, /^[0-9a-f]{32}$/);
         assert.notStrictEqual(res.headers.get('etag'), etag);
-        etag = res.headers.get('etag') || '';
         let text = await (await raw(path + 'files.ics')).text();
         const attach = /ATTACH;([^\r\n]+(?:\r\n [^\r\n]+)*)/.exec(text)![1].replace(/\r\n /g, '');
         assert.match(attach, new RegExp(`MANAGED-ID=${id}`));
