@@ -1,5 +1,12 @@
 # Changelog
 
+## [6.4.1](https://github.com/postalsys/imapkit/compare/v6.4.0...v6.4.1) (2026-12-09)
+
+
+### Bug Fixes
+
+* stop splitting MIME parts at 100 levels of nesting, like Dovecot ([d042a94](https://github.com/postalsys/imapkit/commit/d042a94706a3f9d831d815bd5148ce307ac80b01)), closes [#130](https://github.com/postalsys/imapkit/issues/130)
+
 ## [6.4.0](https://github.com/postalsys/imapkit/compare/v6.3.0...v6.4.0) (2026-12-09)
 
 
