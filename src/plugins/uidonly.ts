@@ -115,7 +115,8 @@ export default function uidonlyPlugin(server: IMAPServer) {
             parsed.uidonlyKeepUid = requestsUid(parsed);
         }
         let items = list;
-        if (uidPos >= 0 && list.length > 2 && !(parsed && parsed.uidonlyKeepUid)) {
+        // server.uidfetchKeepsUid: a quirk preset (yahoo-uidonly) always sends the UID data item
+        if (uidPos >= 0 && list.length > 2 && !server.uidfetchKeepsUid && !(parsed && parsed.uidonlyKeepUid)) {
             items = list.slice(0, uidPos).concat(list.slice(uidPos + 2));
         }
         response.attributes = [uid, { type: 'ATOM', value: 'UIDFETCH' }, items];

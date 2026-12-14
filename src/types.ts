@@ -282,6 +282,15 @@ export interface UserTemplate {
     start?: number | undefined;
 }
 
+/** Settings of the quirk presets (`quirkOptions`) */
+export interface QuirkOptions {
+    /**
+     * yahoo-late-notifications: milliseconds a session waits before it is told about the new messages and flag
+     * changes of other sessions (default 100, about two minutes on the real server)
+     */
+    notifyDelay?: number | undefined;
+}
+
 /** Options of `imapkit(options)` */
 export interface IMAPServerOptions {
     /** the mailbox tree, keyed by namespace. Every user gets a copy of it as its own store, see `users` */
@@ -323,6 +332,8 @@ export interface IMAPServerOptions {
     now?: Date | number | (() => Date | number) | undefined;
     /** quirk presets that make the server behave like a known real server, see src/quirks.ts */
     quirks?: string[] | string | undefined;
+    /** settings of the quirk presets, see QuirkOptions */
+    quirkOptions?: QuirkOptions | undefined;
     /** seed of the random numbers of script rules with `chance`, so that a run can be repeated */
     scriptSeed?: number | undefined;
     /** rules that make the SMTP listener refuse with a chosen reply code, see src/smtp-script.ts */
@@ -353,6 +364,12 @@ export interface Refusal {
     command: string;
     code?: string | undefined;
     text: string;
+    /**
+     * for a non-synchronizing literal (only filters with `nonSync` see these): the literal is not read, the octets
+     * the client sends for it are handled as input lines. Without it a refused non-synchronizing literal ends the
+     * connection with BYE
+     */
+    leak?: boolean | undefined;
 }
 
 /** A refusal of `server.commandChecks`, `command` defaults to BAD */
@@ -447,7 +464,16 @@ export type AppendCheck = (
     messages: AppendMessage[],
     options: AppendCheckOptions
 ) => CheckResult | false | null | undefined | void;
-export type LiteralFilter = (connection: IMAPConnection, command: string, line: string, size: number) => Refusal | false | null | undefined;
+export type LiteralFilter = ((
+    connection: IMAPConnection,
+    command: string,
+    line: string,
+    size: number,
+    synchronizing: boolean
+) => Refusal | false | null | undefined) & {
+    /** the filter also runs for non-synchronizing literals (LITERAL+), which the other filters never see */
+    nonSync?: boolean | undefined;
+};
 export type UrlAccessCheck = (connection: IMAPConnection, mailbox: Mailbox, url: any) => { text: string } | false | null | undefined;
 export type SearchAccessCheck = (connection: IMAPConnection, mailbox: Mailbox, named: boolean) => boolean;
 export type CommandCheck = (connection: IMAPConnection, parsed: ParsedCommand) => CommandRefusal | false | null | undefined;

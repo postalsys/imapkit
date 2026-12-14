@@ -241,4 +241,4 @@ function isCandidate(node: Attribute, message: Message) {
     });
 }
 
-export { getLimit, addSaveLimit };
+export { getLimit, addSaveLimit, isCandidate };

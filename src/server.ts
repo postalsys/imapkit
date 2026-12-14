@@ -81,6 +81,7 @@ import type {
     NotifyFilter,
     OutputHandler,
     ParsedCommand,
+    Plugin,
     RangeLimit,
     Refusal,
     SearchAccessCheck,
@@ -430,8 +431,8 @@ class IMAPServer extends Stream {
         this.davServer = null;
         this.davUrl = '';
 
-        // a quirk preset can leave plugins out (no-move, no-uidplus)
-        loadPlugins(this, this.options.plugins, quirks.removePlugins);
+        // a quirk preset can leave plugins out (no-move, no-uidplus) and load its own after the listed ones (yahoo-*)
+        loadPlugins(this, ([] as (string | Plugin)[]).concat(this.options.plugins || [], quirks.plugins), quirks.removePlugins);
 
         if (this.options.storage) {
             // the copy that control.reset() restores
@@ -2940,7 +2941,7 @@ class IMAPConnection {
                 const tag = getResponseTag(line + marker);
                 const refusal = this.checkLiteral(line, literalSize, !plus, !!tilde);
                 if (refusal) {
-                    if (plus) {
+                    if (plus && !refusal.leak) {
                         // the client is going to send the literal anyway, so there is no way to recover. A BYE
                         // for a literal that is too large should carry TOOBIG (RFC 7888 section 5)
                         this.sendStatus({ tag: '*' }, line, 'BYE', refusal.text, refusal.text === LITERAL_TOO_LARGE && 'TOOBIG', 'LITERAL REFUSED');
@@ -2948,7 +2949,8 @@ class IMAPConnection {
                         this.end();
                         return;
                     }
-                    // refuse a synchronizing literal by not sending a continuation request
+                    // refuse a synchronizing literal by not sending a continuation request. A non-synchronizing one
+                    // that a filter leaks is not read either, its octets are the input lines that follow
                     this.sendStatus({ tag }, line, refusal.command, refusal.text, refusal.code || false, 'LITERAL REFUSED');
                     this._remainder = str = str.substr(match.index + match[0].length);
                     this._command = '';
@@ -3081,13 +3083,12 @@ class IMAPConnection {
         }
 
         // plugins can refuse a synchronizing literal, e.g. a message that is too large for APPEND.
-        // A non-synchronizing literal is read anyway, the command handler refuses it later
-        if (synchronizing) {
-            for (const filter of this.server.literalFilters) {
-                const refusal = filter(this, command, line, literalSize);
-                if (refusal) {
-                    return refusal;
-                }
+        // A non-synchronizing literal is read anyway, the command handler refuses it later. Only a filter
+        // marked with `nonSync` sees these (the yahoo-append-leak quirk)
+        for (const filter of this.server.literalFilters) {
+            const refusal = (synchronizing || filter.nonSync) && filter(this, command, line, literalSize, !!synchronizing);
+            if (refusal) {
+                return refusal;
             }
         }
 
