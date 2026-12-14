@@ -21,7 +21,12 @@ const YAHOO_FLAGS = '\\(\\\\Answered \\\\Deleted \\\\Draft \\\\Flagged \\\\Seen 
 
 // the untagged responses of a transcript, without the tagged one
 const untagged = (output: string) => output.split('\r\n').filter(line => line.startsWith('* '));
-const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+// a notifyDelay that no test waits for
+const NEVER = 3600000;
+
+const idle = (session: Session) => new Promise<string>(resolve => session.run('I1 IDLE', resolve, '+'));
+const expect = (session: Session, pattern: RegExp) => new Promise<string>(resolve => session.expect(pattern, resolve));
+const done = (session: Session) => new Promise<string>(resolve => session.run('DONE', resolve, 'I1'));
 
 describe('yahoo quirks', () => {
     it('are listed with the plugins they load', () => {
@@ -295,30 +300,28 @@ describe('yahoo quirks', () => {
     });
 
     describe('yahoo-late-notifications', () => {
+        // the delay never ends by itself in these tests: they end it with control.flushLateNotifications(), so that
+        // nothing depends on how fast the machine is
         const ctx = setupServer(() => ({
             storage: storage(6),
             plugins: ['IDLE', 'UIDPLUS'],
             quirks: ['yahoo-late-notifications'],
-            quirkOptions: { notifyDelay: 40 }
+            quirkOptions: { notifyDelay: NEVER }
         }));
         const open = useSessions(ctx);
-
-        const idle = (session: Session) => new Promise<string>(resolve => session.run('I1 IDLE', resolve, '+'));
-        const expect = (session: Session, pattern: RegExp) => new Promise<string>(resolve => session.expect(pattern, resolve));
-        const done = (session: Session) => new Promise<string>(resolve => session.run('DONE', resolve, 'I1'));
 
         it('never reports the expunges of another session', async () => {
             const first = await open('INBOX');
             const second = await open('INBOX');
             await second.cmd('STORE 2 +FLAGS (\\Deleted)');
             assert.match(await second.cmd('EXPUNGE'), /^\* 2 EXPUNGE\r\nT\d+ OK/m);
-            await wait(80);
+            // the flag change of the expunged message is not reported either
+            ctx.server.control.flushLateNotifications();
 
             // not on NOOP
             assert.match(await first.cmd('NOOP'), /^T\d+ OK [^\r\n]*\r\n$/);
             // not in IDLE
             await idle(first.session);
-            await wait(80);
             assert.match(await done(first.session), /^I1 OK [^\r\n]*\r\n$/);
 
             // the view keeps the stale numbers, UID commands work on the mailbox as it is
@@ -335,20 +338,41 @@ describe('yahoo quirks', () => {
             assert.match(await first.cmd('STORE 4 +FLAGS (\\Flagged)'), /^\* 4 FETCH \(FLAGS \(\\Seen \\Flagged\)\)\r$/m);
         });
 
-        it('reports new messages and flag changes late, in one burst', async () => {
+        it('reports new messages and flag changes in one burst once the delay is over', async () => {
             const first = await open('INBOX');
             const second = await open('INBOX');
             await second.cmd('STORE 2 +FLAGS (\\Deleted)');
             await second.cmd('EXPUNGE');
 
             await idle(first.session);
-            const started = Date.now();
-            ctx.server.control.addMessage('INBOX', { raw: message(7) });
+            // the flag change comes first, the burst still starts with EXISTS
             await second.cmd('UID STORE 4 +FLAGS (\\Flagged)');
+            ctx.server.control.addMessage('INBOX', { raw: message(7) });
+            assert.strictEqual(first.session.buffered(), '');
+            const burst = expect(first.session, /^\* 7 FETCH /);
+            // the sessions whose delay it ended: both, the new message did not come from either
+            assert.strictEqual(ctx.server.control.flushLateNotifications(), 2);
             // one EXISTS with the stale count (the expunged message is still counted), then the changed and the new message
-            const burst = await expect(first.session, /^\* 7 FETCH /);
-            assert.ok(Date.now() - started >= 35, 'the burst waits for notifyDelay');
-            assert.deepStrictEqual(untagged(burst), ['* 7 EXISTS', '* 4 FETCH (UID 4 FLAGS (\\Flagged))', '* 7 FETCH (UID 7 FLAGS (\\Recent))']);
+            assert.deepStrictEqual(untagged(await burst), ['* 7 EXISTS', '* 4 FETCH (UID 4 FLAGS (\\Flagged))', '* 7 FETCH (UID 7 FLAGS (\\Recent))']);
+            assert.match(await done(first.session), /^I1 OK [^\r\n]*\r\n$/);
+        });
+
+        it('sends changes whose delays ended at different times as one burst, EXISTS first', async () => {
+            const first = await open('INBOX');
+            const second = await open('INBOX');
+            await second.cmd('UID STORE 4 +FLAGS (\\Flagged)');
+            ctx.server.control.flushLateNotifications();
+            ctx.server.control.addMessage('INBOX', { raw: message(7) });
+            ctx.server.control.flushLateNotifications();
+            await second.cmd('UID STORE 2 +FLAGS (\\Seen)');
+            ctx.server.control.flushLateNotifications();
+            await idle(first.session);
+            assert.deepStrictEqual(untagged(await expect(first.session, /^\* 7 FETCH /)), [
+                '* 7 EXISTS',
+                '* 2 FETCH (UID 2 FLAGS (\\Seen))',
+                '* 4 FETCH (UID 4 FLAGS (\\Flagged))',
+                '* 7 FETCH (UID 7 FLAGS (\\Recent))'
+            ]);
             await done(first.session);
         });
 
@@ -357,19 +381,55 @@ describe('yahoo quirks', () => {
             const second = await open('INBOX');
             await second.cmd('STORE 1 +FLAGS (\\Flagged)');
             assert.match(await first.cmd('NOOP'), /^T\d+ OK [^\r\n]*\r\n$/);
-            await wait(80);
+            ctx.server.control.flushLateNotifications();
             assert.match(await first.cmd('NOOP'), /^\* 1 FETCH \(UID 1 FLAGS \(\\Flagged\)\)\r\nT\d+ OK/m);
         });
 
         it('drops a message that came and went before it was reported', async () => {
             const first = await open('INBOX');
             const second = await open('INBOX');
+            // one while the delay runs, one after it
             ctx.server.control.addMessage('INBOX', { raw: message(7) });
-            await second.cmd('UID STORE 7 +FLAGS (\\Deleted)');
+            ctx.server.control.flushLateNotifications();
+            ctx.server.control.addMessage('INBOX', { raw: message(8) });
+            await second.cmd('UID STORE 7:8 +FLAGS (\\Deleted)');
             await second.cmd('EXPUNGE');
-            await wait(80);
+            ctx.server.control.flushLateNotifications();
             assert.match(await first.cmd('NOOP'), /^T\d+ OK [^\r\n]*\r\n$/);
             assert.match(await first.cmd('FETCH 1:* (UID)'), /^\* 6 FETCH \(UID 6\)\r\nT\d+ OK/m);
+        });
+
+        it('forgets what was held when the mailbox is selected again', async () => {
+            const first = await open('INBOX');
+            const second = await open('INBOX');
+            await second.cmd('STORE 1 +FLAGS (\\Flagged)');
+            assert.match(await first.cmd('SELECT INBOX'), /^T\d+ OK/m);
+            assert.strictEqual(ctx.server.control.flushLateNotifications(), 0);
+            assert.match(await first.cmd('NOOP'), /^T\d+ OK [^\r\n]*\r\n$/);
+        });
+    });
+
+    describe('yahoo-late-notifications with a short delay', () => {
+        const ctx = setupServer(() => ({
+            storage: storage(6),
+            plugins: ['IDLE'],
+            quirks: ['yahoo-late-notifications'],
+            quirkOptions: { notifyDelay: 50 }
+        }));
+        const open = useSessions(ctx);
+
+        it('sends the burst by itself after notifyDelay', async () => {
+            const first = await open('INBOX');
+            const second = await open('INBOX');
+            await idle(first.session);
+            // a single change, so that the burst is the same however long the machine takes
+            const started = performance.now();
+            await second.cmd('STORE 1 +FLAGS (\\Flagged)');
+            const burst = await expect(first.session, /^\* 1 FETCH /);
+            // a lower bound only: a timer is never early by more than a millisecond or two
+            assert.ok(performance.now() - started >= 40, 'the burst waits for notifyDelay');
+            assert.deepStrictEqual(untagged(burst), ['* 1 FETCH (UID 1 FLAGS (\\Flagged))']);
+            await done(first.session);
         });
     });
 
@@ -526,7 +586,8 @@ describe('yahoo quirks', () => {
             storage: storage(8),
             quirks: ['yahoo'],
             messageLimit: 5,
-            quirkOptions: { notifyDelay: 40 }
+            // ended with control.flushLateNotifications()
+            quirkOptions: { notifyDelay: NEVER }
         }));
         const open = useSessions(ctx);
 
@@ -591,10 +652,11 @@ describe('yahoo quirks', () => {
             await second.cmd('UID STORE 1 +FLAGS (\\Deleted)');
             await second.cmd('UID STORE 4 +FLAGS (\\Flagged)');
             ctx.server.control.addMessage('INBOX', { raw: message(9) });
-            await new Promise<string>(resolve => first.session.run('I1 IDLE', resolve, '+'));
-            const burst = await new Promise<string>(resolve => first.session.expect(/^\* 9 UIDFETCH /, resolve));
-            assert.deepStrictEqual(untagged(burst), ['* 8 EXISTS', '* 4 UIDFETCH (UID 4 FLAGS (\\Flagged))', '* 9 UIDFETCH (UID 9 FLAGS (\\Recent))']);
-            assert.match(await new Promise<string>(resolve => first.session.run('DONE', resolve, 'I1')), /^I1 OK /);
+            await idle(first.session);
+            const burst = expect(first.session, /^\* 9 UIDFETCH /);
+            ctx.server.control.flushLateNotifications();
+            assert.deepStrictEqual(untagged(await burst), ['* 8 EXISTS', '* 4 UIDFETCH (UID 4 FLAGS (\\Flagged))', '* 9 UIDFETCH (UID 9 FLAGS (\\Recent))']);
+            assert.match(await done(first.session), /^I1 OK /);
         });
     });
 });

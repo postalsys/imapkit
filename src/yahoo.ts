@@ -333,6 +333,8 @@ interface LateState {
     ghosts: Message[];
     /** notifications of other sessions that wait for the delay */
     held: Notification[];
+    /** notifications whose delay is over, they go out as one burst the next time the session is sent notifications */
+    due: Notification[];
     timer: ReturnType<typeof setTimeout> | null;
 }
 
@@ -354,30 +356,45 @@ function staleNumbers(command: Notification, state: LateState): Notification {
 }
 
 /**
- * Sends what waited for the delay as one burst: EXISTS when there are new messages, then one FETCH with UID and
- * FLAGS for every new and every changed message, in UID order
+ * Queues what is due as one burst, whatever order the changes happened in and however many delays they took: EXISTS
+ * when there are new messages, then one FETCH with UID and FLAGS for every new and every changed message, in UID order
  *
  * @param {Object} connection IMAP connection
  * @param {Object} state Late state of the session
- * @param {Function} queue queueNotification of the connection
  */
-function releaseHeld(connection: IMAPConnection, state: LateState, queue: (command: Notification) => void): void {
-    state.timer = null;
-    const held = state.held.splice(0);
-    if (!connection.selectedMailbox || !connection.isOpen()) {
+function queueBurst(connection: IMAPConnection, state: LateState): void {
+    const due = state.due.splice(0);
+    if (!due.length || !connection.selectedMailbox) {
         return;
     }
-    const fresh = held.filter(isExists).map(command => command.message as Message);
-    const changed = held.flatMap(command => command.flagUpdate || []);
+    const fresh = due.filter(isExists).map(command => command.message as Message);
+    const changed = due.flatMap(command => command.flagUpdate || []);
     const messages = [...new Set(fresh.concat(changed))].filter(message => !message.ghost).sort((a, b) => a.uid - b.uid);
-
+    const burst: Notification[] = [];
     if (fresh.length) {
-        queue({ tag: '*', notification: true, attributes: [connection.getSessionMessages().length, atom('EXISTS')], message: fresh[fresh.length - 1] });
+        burst.push({ tag: '*', notification: true, attributes: [connection.getSessionMessages().length, atom('EXISTS')], message: fresh[fresh.length - 1] });
     }
     if (messages.length) {
-        queue({ tag: '*', notification: true, flagUpdate: messages });
+        burst.push({ tag: '*', notification: true, flagUpdate: messages });
     }
-    held.filter(command => !isExists(command) && !command.flagUpdate).forEach(queue);
+    connection.notificationQueue.push(...burst, ...due.filter(command => !isExists(command) && !command.flagUpdate));
+}
+
+/**
+ * Ends the delay of the held notifications of a session. An idling session gets them right away, any other one
+ * with its next command
+ *
+ * @param {Object} connection IMAP connection
+ * @param {Object} state Late state of the session
+ */
+function releaseHeld(connection: IMAPConnection, state: LateState): void {
+    clearTimeout(state.timer || undefined);
+    state.timer = null;
+    state.due.push(...state.held.splice(0));
+    if (connection.directNotifications && connection.isOpen()) {
+        // the timer runs outside of any command, the store of the session has to be in scope
+        connection.inStore(() => connection.processNotifications());
+    }
 }
 
 /**
@@ -386,14 +403,17 @@ function releaseHeld(connection: IMAPConnection, state: LateState, queue: (comma
  * @param {Object} connection IMAP connection
  * @param {Object} state Late state of the session
  * @param {Object} command Notification
- * @param {Function} release Sends the held notifications
  * @param {Number} delay Milliseconds to wait
  */
-function holdNotification(connection: IMAPConnection, state: LateState, command: Notification, release: () => void, delay: number): void {
+function holdNotification(connection: IMAPConnection, state: LateState, command: Notification, delay: number): void {
     if (isExpungeNotification(command)) {
-        const unannounced = state.held.findIndex(held => isExists(held) && held.message === command.message);
-        if (unannounced >= 0) {
-            state.held.splice(unannounced, 1);
+        // a message that came and went before it was reported is never mentioned
+        const list = [state.held, state.due].find(waiting => waiting.some(held => isExists(held) && held.message === command.message));
+        if (list) {
+            list.splice(
+                list.findIndex(held => isExists(held) && held.message === command.message),
+                1
+            );
         } else {
             state.ghosts.push(command.message as Message);
         }
@@ -405,7 +425,7 @@ function holdNotification(connection: IMAPConnection, state: LateState, command:
     }
     state.held.push(command);
     if (!state.timer) {
-        state.timer = setTimeout(release, delay);
+        state.timer = setTimeout(() => releaseHeld(connection, state), delay);
         state.timer.unref?.();
     }
 }
@@ -463,23 +483,28 @@ const yahooLateNotifications: Plugin = server => {
             clearTimeout(state.timer || undefined);
             state.timer = null;
             state.held.length = 0;
+            state.due.length = 0;
             state.ghosts.length = 0;
         }
     };
 
     server.connectionHandlers.push((connection: IMAPConnection) => {
-        const state: LateState = { ghosts: [], held: [], timer: null };
+        const state: LateState = { ghosts: [], held: [], due: [], timer: null };
         connection.yahooLate = state;
 
         const queueNotification = connection.queueNotification;
-        const queue = (command: Notification) => queueNotification.call(connection, command);
-        // the timer runs outside of any command, the store of the session has to be in scope
-        const release = () => connection.inStore(() => releaseHeld(connection, state, queue));
         connection.queueNotification = function (command: Notification, notification?: NotifyEvent) {
             if (!notification || notification.origin === this) {
                 return queueNotification.call(this, staleNumbers(command, state), notification);
             }
-            holdNotification(this, state, command, release, delay);
+            holdNotification(this, state, command, delay);
+        };
+
+        // what is due joins the queue as one burst when the session is sent its notifications
+        const processNotifications = connection.processNotifications;
+        connection.processNotifications = function (...args) {
+            queueBurst(this, state);
+            return processNotifications.apply(this, args);
         };
 
         keepStaleView(connection, state);
@@ -504,6 +529,20 @@ const yahooLateNotifications: Plugin = server => {
         return (
             !!state && state.ghosts.length > 0 && !!parsed && /^UID /.test(commandName(parsed)) && messages.filter(message => !state.ghosts.includes(message))
         );
+    });
+
+    // ends the delay for every session, so that a test does not have to wait for it (or can run with a long delay
+    // and decide itself when the notifications arrive)
+    server.control.register('flushLateNotifications', () => {
+        let sessions = 0;
+        for (const connection of server.connections) {
+            const state: LateState | undefined = connection.yahooLate;
+            if (state && state.held.length) {
+                sessions++;
+                releaseHeld(connection, state);
+            }
+        }
+        return sessions;
     });
 
     wrapCommands(server, ['SELECT', 'EXAMINE', 'CLOSE', 'UNSELECT'], (prevHandler, connection, parsed, data, callback) => {
