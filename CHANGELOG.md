@@ -1,5 +1,17 @@
 # Changelog
 
+## [6.5.0](https://github.com/postalsys/imapkit/compare/v6.4.1...v6.5.0) (2026-12-14)
+
+
+### Features
+
+* add quirk presets that make the server behave like Yahoo Mail ([3f4a4ed](https://github.com/postalsys/imapkit/commit/3f4a4edb1d747574588ef7b86fe31ddc11603216))
+
+
+### Bug Fixes
+
+* send the late notifications of the yahoo preset as one burst ([94d826d](https://github.com/postalsys/imapkit/commit/94d826d0a4da23c6d04c4aa50285ace2e935253b))
+
 ## [6.4.1](https://github.com/postalsys/imapkit/compare/v6.4.0...v6.4.1) (2026-12-09)
 
 
