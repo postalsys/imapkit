@@ -19,7 +19,7 @@ import imapkit, { IMAPServer, IMAPConnection, ImapKitError, TAG_REGEX, quirks, s
 | `IMAPConnection`  | The class of one client session, for `instanceof` checks and plugin typing.                                                                                                                                    |
 | `ImapKitError`    | The error the control API throws: an `Error` with `name` `'ImapKitError'` and a `code` (`NONEXISTENT`, `ALREADYEXISTS`, `INVALID`, or an RFC 5530 code such as `CANNOT`). `new ImapKitError(message, code)`.   |
 | `TAG_REGEX`       | A regular expression that matches a valid IMAP command tag (RFC 3501 section 9).                                                                                                                               |
-| `quirks`          | The quirk presets as data, keyed by name: `{ description, rules, removePlugins }`. Copy one and adjust its rules when it does not fit. See [Quirk Presets](../faults/quirk-presets.md).                        |
+| `quirks`          | The quirk presets as data, keyed by name: `{ description, rules, removePlugins, plugins, includes }`. Copy one and adjust its rules when it does not fit. See [Quirk Presets](../faults/quirk-presets.md).     |
 | `storageSchema`   | A JSON Schema of the `storage` option, for editors and fixture tooling.                                                                                                                                        |
 | `validateStorage` | `validateStorage(storage)` throws an error with the path of the problem for an invalid storage object, the same check the constructor runs. See [Storage](../guides/storage.md).                               |
 
