@@ -256,11 +256,12 @@ describe('ImapFlow', () => {
                 'LITERAL+',
                 'UTF8=ACCEPT',
                 'BINARY',
-                'UIDONLY',
-                'MESSAGELIMIT=1000'
+                'UIDONLY'
             ]) {
                 assert.ok(client.capabilities.has(capability), capability);
             }
+            // a capability with a value is kept under its name with the value parsed (ImapFlow 2.15)
+            assert.strictEqual(client.capabilities.get('MESSAGELIMIT'), 1000);
             // AUTH=PLAIN is only listed in the Not Authenticated state
             assert.ok(!client.capabilities.has('AUTH=PLAIN'));
             // ImapFlow sends ENABLE CONDSTORE on its own (RFC 5161, RFC 7162 3.1), and IMAP4rev2 (RFC 9051 Appendix A)
