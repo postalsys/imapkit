@@ -102,7 +102,7 @@
         "globals": "17.15.0",
         "imapflow": "2.15.1",
         "prettier": "3.10.3",
-        "smtp-server": "3.22.1",
+        "smtp-server": "3.23.0",
         "tsx": "4.23.16",
         "typescript": "6.0.3",
         "typescript-eslint": "8.76.0"
